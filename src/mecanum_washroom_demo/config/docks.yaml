@@ -1,0 +1,26 @@
+# Dock database of the washroom demo (opennav_docking 1.3.14, SimpleNonChargingDock without
+# detection): each pose is the robot's base_footprint pose when docked, in the map frame
+# (= the world frame of washroom.sdf), yaw = the robot's heading. The front edge (0.421 m
+# ahead of base_footprint) stops 0.25 m from the urinal face (y = 8.60) or the station tower
+# (x = 0.15). Owner, 2026-12-05. test/test_config.py checks them against the world.
+docks:
+  station:
+    type: front_dock
+    frame: map
+    pose: [0.821, 1.3, 3.14159265]
+  urinal_1:
+    type: front_dock
+    frame: map
+    pose: [5.6, 7.929, 1.57079633]
+  urinal_2:
+    type: front_dock
+    frame: map
+    pose: [6.8, 7.929, 1.57079633]
+  urinal_3:
+    type: front_dock
+    frame: map
+    pose: [8.0, 7.929, 1.57079633]
+  urinal_4:
+    type: front_dock
+    frame: map
+    pose: [9.2, 7.929, 1.57079633]

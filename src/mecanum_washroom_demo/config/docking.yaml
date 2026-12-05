@@ -1,0 +1,46 @@
+# opennav_docking's docking_server for the washroom demo (1.3.14). The dock database file is
+# passed by launch/washroom_demo.launch.py (dock_database).
+#
+# How a dock goes: Nav2 drives to the staging pose (1 m back from the dock pose,
+# staging_x_offset), then the graceful controller drives straight in until base_footprint is
+# within docking_threshold of the dock pose. Undocking backs out 1 m. dock_backwards is one
+# switch for the whole server in 1.3.14, so the station is docked forwards like the urinals.
+# Its velocity goes to cmd_vel_nav (remapped in the launch), through the velocity smoother,
+# the collision monitor and the safety gate like Nav2's own.
+docking_server:
+  ros__parameters:
+    controller_frequency: 20.0
+    initial_perception_timeout: 5.0
+    wait_charge_timeout: 5.0
+    dock_approach_timeout: 60.0     # the collision monitor slows the last 0.5 m to 40 %
+    undock_linear_tolerance: 0.05
+    undock_angular_tolerance: 0.05
+    max_retries: 2
+    base_frame: base_footprint
+    fixed_frame: odom
+    dock_backwards: false
+    dock_prestaging_tolerance: 0.5
+    dock_plugins: ["front_dock"]
+    front_dock:
+      plugin: "opennav_docking::SimpleNonChargingDock"
+      use_external_detection_pose: false
+      use_stall_detection: false
+      docking_threshold: 0.02       # within the 5 cm target, with room for overshoot
+      staging_x_offset: -1.0
+      staging_yaw_offset: 0.0
+    controller:
+      k_phi: 3.0
+      k_delta: 2.0
+      beta: 0.4
+      lambda: 2.0
+      v_linear_min: 0.05
+      v_linear_max: 0.15            # slow and steady for the final approach
+      v_angular_max: 0.5
+      slowdown_radius: 0.4
+      use_collision_detection: true
+      costmap_topic: "local_costmap/costmap_raw"
+      footprint_topic: "local_costmap/published_footprint"
+      transform_tolerance: 0.2
+      projection_time: 3.0
+      simulation_time_step: 0.1
+      dock_collision_threshold: 0.3
