@@ -668,24 +668,27 @@ collision_monitor:
       min_height: 0.04
       max_height: 0.90
       enabled: true
+    # The ultrasonics through range_relay: 1.3.14 stops the robot for a Range outside
+    # [min, max], and a cone with no echo is +inf (REP 117); the relay makes it max range
+    # (owner, 2026-12-05, option 1). A silent sensor still times out and stops the robot.
     us_front_left:
       type: "range"
-      topic: "/ultrasonic/front_left"
+      topic: "/collision_monitor/ultrasonic/front_left"
       obstacles_angle: 0.035
       enabled: true
     us_front_right:
       type: "range"
-      topic: "/ultrasonic/front_right"
+      topic: "/collision_monitor/ultrasonic/front_right"
       obstacles_angle: 0.035
       enabled: true
     us_rear_left:
       type: "range"
-      topic: "/ultrasonic/rear_left"
+      topic: "/collision_monitor/ultrasonic/rear_left"
       obstacles_angle: 0.035
       enabled: true
     us_rear_right:
       type: "range"
-      topic: "/ultrasonic/rear_right"
+      topic: "/collision_monitor/ultrasonic/rear_right"
       obstacles_angle: 0.035
       enabled: true
 

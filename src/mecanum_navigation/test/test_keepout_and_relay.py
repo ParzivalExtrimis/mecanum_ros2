@@ -18,7 +18,7 @@ import math
 import os
 
 from mecanum_navigation import keepout
-from mecanum_navigation.range_relay import relay_range
+from mecanum_navigation.range_relay import relay_range, relay_ranges
 import numpy as np
 import pytest
 from sensor_msgs.msg import Range
@@ -110,3 +110,15 @@ def test_relay_cap_marks_only_near_echoes():
     assert far.range == pytest.approx(0.4) and far.max_range == pytest.approx(0.4)
     none = relay_range(_range(math.inf), mark_max_range=0.4)
     assert none.range == pytest.approx(0.4)
+
+
+def test_collision_monitor_copy_is_never_capped():
+    """The collision monitor gets no echo as max range and real echoes as they are."""
+    costmap, monitor = relay_ranges(_range(2.0), mark_max_range=0.4)
+    assert costmap.range == pytest.approx(0.4)
+    assert monitor.range == pytest.approx(2.0) and monitor.max_range == pytest.approx(4.5)
+    _, monitor = relay_ranges(_range(math.inf), mark_max_range=0.4)
+    assert monitor.range == pytest.approx(4.5)
+    _, monitor = relay_ranges(_range(-math.inf), mark_max_range=0.4)
+    assert monitor.range == pytest.approx(0.03)
+    assert relay_ranges(_range(math.nan), mark_max_range=0.4) == (None, None)

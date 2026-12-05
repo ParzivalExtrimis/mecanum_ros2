@@ -319,3 +319,17 @@ def test_one_map_to_odom_publisher_per_mode():
         text = f.read()
     assert 'condition=IfCondition(is_amcl)' in text
     assert 'condition=IfCondition(is_slam)' in text
+
+
+def test_collision_monitor_ranges_come_from_the_relay():
+    """
+    Read the ultrasonics through range_relay's uncapped copies.
+
+    Nav2 1.3.14's collision monitor stops for a Range outside [min, max]: +inf (no echo)
+    stopped the robot in the washroom.
+    """
+    cm = params(NAV2, 'collision_monitor')
+    for pos in ('front_left', 'front_right', 'rear_left', 'rear_right'):
+        source = cm[f'us_{pos}']
+        assert source['type'] == 'range'
+        assert source['topic'] == f'/collision_monitor/ultrasonic/{pos}'
