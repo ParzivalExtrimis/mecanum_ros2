@@ -9,6 +9,9 @@
 # the collision monitor and the safety gate like Nav2's own.
 docking_server:
   ros__parameters:
+    # Stamped like the rest of the chain: unstamped Twist on cmd_vel_nav reaches no one
+    # (found 2026-12-05: the first undock never moved the robot).
+    enable_stamped_cmd_vel: true
     controller_frequency: 20.0
     initial_perception_timeout: 5.0
     wait_charge_timeout: 5.0

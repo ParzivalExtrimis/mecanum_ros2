@@ -89,6 +89,8 @@ def test_docking_params(docking):
     assert docking['base_frame'] == 'base_footprint'
     assert docking['fixed_frame'] == 'odom'
     assert docking['dock_backwards'] is False
+    # Nav2's chain is stamped; 1.3.14's TwistPublisher sends plain Twist unless told
+    assert docking['enable_stamped_cmd_vel'] is True
     assert docking['dock_plugins'] == ['front_dock']
     dock = docking['front_dock']
     assert dock['plugin'] == 'opennav_docking::SimpleNonChargingDock'
