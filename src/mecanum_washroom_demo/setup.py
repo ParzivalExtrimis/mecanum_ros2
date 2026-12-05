@@ -39,6 +39,7 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
+            'washroom_mission = mecanum_washroom_demo.mission:main',
         ],
     },
 )
