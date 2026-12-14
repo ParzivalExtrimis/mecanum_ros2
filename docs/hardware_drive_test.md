@@ -168,6 +168,7 @@ is not passed, so the xacro's value applies. Rows marked STAND-IN are in `STANDI
 |---|---|
 | `ros2 launch mecanum_bringup drive_test.launch.py port:=... [rviz:=true]` | The drive: controllers on the ESP32, the safety gate (`/cmd_vel` → `/cmd_vel_safe`, watching `/joint_states` only), RViz in `odom` |
 | `ros2 launch mecanum_bringup teleop.launch.py` (or `ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p stamped:=true -p frame_id:=base_footprint -p speed:=0.1 -p turn:=0.3`) | Teleop; the launch opens it in its own window, type there. Hold a key to drive; release it to stop (the 0.25 s reference timeout). `i` forward, `,` back, `j`/`l` rotate, Shift+`J`/`L` strafe, `k` stop. |
+| `ros2 launch mecanum_bringup joy_teleop.launch.py [use_sim_time:=true]` | PS5 (DualSense) teleop, USB or Bluetooth (`config/ps5_teleop.yaml`): left stick drives and strafes, right stick turns, hold R1 for turbo (0.15 m/s and 0.5 rad/s at full stick, 0.3 and 0.8 with R1; the drive limits clamp lower). No deadman: zeros are published at rest, so do not run it beside Nav2 or the docking server. Check the layout with `ros2 topic echo /joy`. |
 | `tools/drive_monitor.py` | Live table per wheel: command, speeds from pulses and from counts, totals since Enter, following error, faults, mode |
 | `tools/drive_monitor.py identify` | On blocks: the motor order and signs from three patterns and the owner's answers |
 | `tools/drive_tune.py` | The ladders: steps with confirmation, the limit rule, CSV output (`--help`) |

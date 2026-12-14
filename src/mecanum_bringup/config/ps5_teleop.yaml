@@ -1,0 +1,48 @@
+# PS5 (DualSense) teleop for the drive: joy's game_controller_node -> teleop_twist_joy -> /cmd_vel
+# (launch/joy_teleop.launch.py). /cmd_vel goes through the safety gate to /cmd_vel_safe, the
+# reference of mecanum_drive_controller.
+#
+# game_controller_node uses SDL's GameController API, so the layout is SDL's standard one for a
+# DualSense on USB or Bluetooth (confirm on a new pad with `ros2 topic echo /joy`):
+#   axes     0 left X   1 left Y   2 right X   3 right Y   4 L2   5 R2   (sticks: up / left = +)
+#   buttons  0 Cross  1 Circle  2 Square  3 Triangle  4 Create  5 PS  6 Options  7 L3  8 R3
+#            9 L1  10 R1  11-14 D-pad up, down, left, right
+#
+# Drive: left stick up/down = forward/back (x), left stick left/right = strafe (y, left = +),
+# right stick left/right = turn (yaw, left = counter-clockwise). Hold R1 for turbo.
+# NO DEADMAN (owner's choice, 2026-12-14): the sticks always drive. teleop_twist_joy then
+# publishes on every joy message, zeros at rest, so do not run it beside Nav2 or the docking
+# server on /cmd_vel. Releasing the sticks sends zero; losing the pad stops joy, and the
+# controller's 0.25 s reference timeout stops the wheels.
+game_controller_node:
+  ros__parameters:
+    device_id: 0
+    deadzone: 0.05
+    # Resend the state at 20 Hz while nothing changes, so a held stick keeps feeding the
+    # 0.25 s reference timeout.
+    autorepeat_rate: 20.0
+    sticky_buttons: false
+    coalesce_interval_ms: 1
+
+teleop_twist_joy_node:
+  ros__parameters:
+    publish_stamped_twist: true
+    frame: base_footprint
+    require_enable_button: false
+    enable_turbo_button: 10   # R1
+    axis_linear:
+      x: 1
+      y: 0
+    # Full stick: 0.15 m/s; with turbo, the drive controller's limits (controllers.yaml)
+    scale_linear:
+      x: 0.15
+      y: 0.15
+    scale_linear_turbo:
+      x: 0.3
+      y: 0.3
+    axis_angular:
+      yaw: 2
+    scale_angular:
+      yaw: 0.5
+    scale_angular_turbo:
+      yaw: 0.8
