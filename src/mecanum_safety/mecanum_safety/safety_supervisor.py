@@ -29,9 +29,19 @@ fitted (robot.launch.py's use_* arguments); a sensor that is not watched gives n
 
 The node runs on the wall clock and its watchdogs on the steady clock, never on sim time: the
 simulation's one bridge also carries /clock, and a watchdog on a stopped clock would never fire.
-Following /clock (500 Hz) would also cost most of a core in Python. A zero command that
+Following /clock (500 Hz) would also cost most of a core in Python. In simulation,
+watchdog_clock: stamps judges each watched topic by its header stamps against the newest stamp
+of any of them, so a simulation running slower than real time (0.7 with the Gazebo window and
+RViz open) is not taken for lost sensors. The steady clock still catches a stopped clock:
+when the newest stamp stands still for stamp_stall seconds, every topic is lost
+(safety_logic.Watchdog). A zero command that
 replaces a source's command keeps that command's stamp, which the controller checks against
 its own clock; one sent on a new block carries the last command's stamp.
+
+Bypass: /safety/bypass (std_msgs/Bool) true turns the sensor blocks off, so that only the
+e-stop stops the robot. The demo supervisor (mecanum_demo) sends it at 5 Hz in Manual driving
+with its safety checks off, on the operator's judgement. It holds for bypass_timeout (0.5 s,
+steady clock) after the last true message, so a stopped sender cannot leave the gate open.
 
 Outputs: /cmd_vel_safe, /safety/state (mecanum_interfaces/SafetyState, 10 Hz and on change).
 Service ~/reset (std_srvs/Trigger) clears a latched e-stop once /estop is false.
@@ -41,7 +51,8 @@ import time
 
 from geometry_msgs.msg import TwistStamped
 from mecanum_interfaces.msg import SafetyState
-from mecanum_safety.safety_logic import decide, EStop, Layout, Twist2D, Watchdog
+from mecanum_safety.safety_logic import (decide, EStop, header_stamp, Layout, Twist2D,
+                                         Watchdog)
 from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.clock import Clock, ClockType
@@ -109,15 +120,16 @@ class SafetySupervisor(Node):
         for param, topic, msg_type, big in FULL_STOP:
             if watch[param]:
                 timeouts[topic] = timeout[param[len('watch_'):]]
-                # Raw: only the arrival counts, so the clouds are never deserialized.
+                # Raw: only the arrival (and the stamp) counts, so the clouds are never
+                # deserialized.
                 self.create_subscription(
-                    msg_type, topic, lambda _, t=topic: self._feed(t),
+                    msg_type, topic, lambda raw, t=topic: self._feed_raw(t, raw),
                     reliable if big else qos_profile_sensor_data, raw=True)
         self.full_stop_topics = tuple(timeouts)
         for name in self.layout.ultrasonics:
             topic = topic_of('ultrasonic', name)
             timeouts[topic] = timeout['ultrasonics']
-            self.create_subscription(Range, topic, lambda _, t=topic: self._feed(t),
+            self.create_subscription(Range, topic, lambda raw, t=topic: self._feed_raw(t, raw),
                                      qos_profile_sensor_data, raw=True)
         self.cliff_ranges = {}
         for name in self.layout.cliffs:
@@ -133,7 +145,12 @@ class SafetySupervisor(Node):
             self.create_subscription(
                 Bool, topic, lambda msg, n=name, t=topic: self._on_bumper(n, t, msg),
                 qos_profile_sensor_data)
-        self.watchdog = Watchdog(timeouts)
+        clock = p('watchdog_clock', 'steady').value
+        if clock not in ('steady', 'stamps'):
+            raise ValueError(f"watchdog_clock must be 'steady' or 'stamps', not '{clock}'")
+        self.stamped = clock == 'stamps'
+        self.watchdog = Watchdog(
+            timeouts, stall=p('stamp_stall', 0.5).value if self.stamped else None)
         self.estop = EStop()
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -141,6 +158,9 @@ class SafetySupervisor(Node):
         self.create_subscription(TwistStamped, p('cmd_in_topic', '/cmd_vel').value,
                                  self._on_cmd, 10)
         self.create_service(Trigger, '~/reset', self._on_reset)
+        self.bypass_timeout = p('bypass_timeout', 0.5).value
+        self.bypass_until = -float('inf')
+        self.create_subscription(Bool, '/safety/bypass', self._on_bypass, 10)
 
         self.decision = None
         self.last_cmd = None
@@ -151,14 +171,18 @@ class SafetySupervisor(Node):
                           clock=Clock(clock_type=ClockType.STEADY_TIME))
         self._update()
         self.get_logger().info(f'Gating /cmd_vel -> {self.cmd_out.topic_name}; watching '
-                               f'{len(timeouts)} topics')
+                               f'{len(timeouts)} topics, timed by {clock}')
 
-    def _feed(self, topic):
-        self.watchdog.feed(topic, time.monotonic())
+    def _feed(self, topic, stamp=None):
+        self.watchdog.feed(topic, time.monotonic(), stamp)
+
+    def _feed_raw(self, topic, raw):
+        self._feed(topic, header_stamp(raw) if self.stamped else None)
 
     def _on_cliff(self, name, topic, msg):
         self.cliff_ranges[name] = msg.range
-        self._feed(topic)
+        stamp = msg.header.stamp
+        self._feed(topic, stamp.sec + stamp.nanosec * 1e-9 if self.stamped else None)
         self._update()
 
     def _on_bumper(self, name, topic, msg):
@@ -168,6 +192,10 @@ class SafetySupervisor(Node):
 
     def _on_estop(self, msg):
         self.estop.update(msg.data)
+        self._update()
+
+    def _on_bypass(self, msg):
+        self.bypass_until = time.monotonic() + self.bypass_timeout if msg.data else -float('inf')
         self._update()
 
     def _on_reset(self, _, response):
@@ -185,12 +213,20 @@ class SafetySupervisor(Node):
             self.layout, estop_latched=self.estop.latched,
             lost=self.watchdog.lost(time.monotonic()), full_stop_topics=self.full_stop_topics,
             cliff_ranges=self.cliff_ranges, floor_distance=self.floor_distance,
-            cliff_margin=self.cliff_margin, bumpers_pressed=self.bumpers, topic_of=topic_of)
-        changed = self.decision is None or decision.reasons != self.decision.reasons
+            cliff_margin=self.cliff_margin, bumpers_pressed=self.bumpers, topic_of=topic_of,
+            bypass=time.monotonic() < self.bypass_until)
+        was = self.decision
+        changed = (was is None or decision.reasons != was.reasons
+                   or decision.bypassed != was.bypassed)
         self.decision = decision
         if changed:
+            if was is not None and decision.bypassed != was.bypassed:
+                self.get_logger().warn(
+                    'Sensor blocks bypassed (Manual, checks off): only the e-stop stops the '
+                    'robot' if decision.bypassed else 'Sensor blocks back on')
             if decision.reasons:
-                self.get_logger().warn(f'Blocked: {", ".join(decision.reasons)}')
+                self.get_logger().warn(('Would block (bypassed): ' if decision.bypassed
+                                        else 'Blocked: ') + ', '.join(decision.reasons))
             else:
                 self.get_logger().info('Clear')
             # A new block stops a command already in force, without waiting for the next one.
@@ -201,6 +237,7 @@ class SafetySupervisor(Node):
             state.header.stamp = self.get_clock().now().to_msg()
             state.estop_latched = self.estop.latched
             state.stopped = decision.stopped
+            state.bypassed = decision.bypassed
             state.reasons = list(decision.reasons)
             self.state_pub.publish(state)
 

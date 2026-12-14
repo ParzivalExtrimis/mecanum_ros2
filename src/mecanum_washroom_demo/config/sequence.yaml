@@ -1,0 +1,12 @@
+# The washroom demo's sequence (owner, 2026-12-05): wait start_wait s on the station, undock,
+# dock at each urinal in turn with a dwell s pause (a stand-in for the cleaning task), undock,
+# then dock at the station. Runs once. A failed dock or undock is tried `retries` more times;
+# a urinal that still fails is skipped.
+washroom_mission:
+  ros__parameters:
+    station: station
+    urinals: ["urinal_1", "urinal_2", "urinal_3", "urinal_4"]
+    dock_type: front_dock
+    start_wait: 5.0
+    dwell: 5.0
+    retries: 1

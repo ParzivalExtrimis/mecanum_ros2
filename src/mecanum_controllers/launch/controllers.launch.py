@@ -19,13 +19,20 @@ hardware:=sim   Only the spawners. The controller manager runs inside Gazebo (gz
                 plugin, mecanum_simulation); include this after the robot is spawned.
 hardware:=mock  Also robot_state_publisher on urdf/mecanum_mock.urdf.xacro and
                 ros2_control_node on mock hardware, for dry runs without Gazebo.
+hardware:=esp32 Also robot_state_publisher on urdf/mecanum_esp32.urdf.xacro and
+                ros2_control_node on the real drive (mecanum_hardware/Esp32System on the ESP32
+                at port:=...), with config/controllers_hardware.yaml over controllers.yaml.
+                The ESP32_ARGS below go to the xacro when set; left empty, the xacro's own
+                defaults (the measured values) apply. docs/hardware_drive_test.md says what
+                each test stage sets.
 
 The drive controller's topics are remapped to the command and odometry contract:
     ~/reference     <- /cmd_vel_safe      (geometry_msgs/TwistStamped, the safety gate's output;
                                            reference_topic:=/cmd_vel bypasses the gate, for the
                                            mock dry runs only, which have no sensors to watch)
     ~/odometry      -> /wheel/odometry    (nav_msgs/Odometry, from measured wheel states)
-    ~/tf_odometry   -> /tf                (unused: enable_odom_tf is false, the EKF owns the TF)
+    ~/tf_odometry   -> /tf                (sim and mock: unused, enable_odom_tf is false and the
+                                           EKF owns the TF; esp32: odom -> base_footprint)
 """
 
 import os
@@ -34,10 +41,43 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
+from launch.substitution import Substitution
 from launch.substitutions import (
     Command, EqualsSubstitution, LaunchConfiguration, PythonExpression)
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+# xacro args of urdf/mecanum_esp32.urdf.xacro. Their defaults live in that xacro only: an
+# argument left empty here (the default) is not passed, so the xacro's value applies.
+ESP32_ARGS = {
+    'port': 'The ESP32 serial port; use the /dev/serial/by-id/ path',
+    'pulses_per_rev': 'Step pulses per motor revolution (CS-D808 DIP switches)',
+    'counts_per_wheel_rev': 'Encoder counts per wheel revolution (x4 decoding)',
+    'motor_for_wheel': 'Motor index (0..3) of FL FR RL RR',
+    'dir_invert': 'Per motor 1..4: 1 inverts its step direction',
+    'enc_invert': 'Per motor 1..4: 1 inverts its encoder count',
+    'watchdog_ms': 'The ESP32 stops the wheels when no command arrives this long',
+    'accel_backstop': 'The ESP32 ramp at each wheel, starts and stops (rad/s^2)',
+    'max_wheel_speed': 'The ESP32 clamps wheel commands to this (rad/s)',
+    'following_error_limit': 'Pulses vs counts difference that stops all (wheel rad)',
+}
+ESP32_ARG_HELP = ' (empty: the default of urdf/mecanum_esp32.urdf.xacro)'
+
+
+class XacroArg(Substitution):
+    """` name:="value"` for a non-empty launch argument, else nothing (the xacro default)."""
+
+    def __init__(self, name):
+        super().__init__()
+        self.name = name
+
+    def describe(self):
+        return f'XacroArg({self.name})'
+
+    def perform(self, context):
+        value = context.launch_configurations.get(self.name, '').strip()
+        return f' {self.name}:="{value}"' if value else ''
 
 
 def drive_remaps(reference_topic):
@@ -48,14 +88,20 @@ def drive_remaps(reference_topic):
 def generate_launch_description():
     share = get_package_share_directory('mecanum_controllers')
     controllers = os.path.join(share, 'config', 'controllers.yaml')
-    # Gazebo runs on the simulation clock; mock hardware on the wall clock.
+    controllers_hardware = os.path.join(share, 'config', 'controllers_hardware.yaml')
+    # Gazebo runs on the simulation clock; mock and esp32 hardware on the wall clock.
     use_sim_time = ParameterValue(
         PythonExpression(["'", LaunchConfiguration('hardware'), "' == 'sim'"]), value_type=bool)
     is_mock = IfCondition(EqualsSubstitution(LaunchConfiguration('hardware'), 'mock'))
+    is_esp32 = IfCondition(EqualsSubstitution(LaunchConfiguration('hardware'), 'esp32'))
 
     mock_description = ParameterValue(
         Command(['xacro ', os.path.join(share, 'urdf', 'mecanum_mock.urdf.xacro')]),
         value_type=str)
+    esp32_xacro = ['xacro ', os.path.join(share, 'urdf', 'mecanum_esp32.urdf.xacro')]
+    for name in ESP32_ARGS:
+        esp32_xacro.append(XacroArg(name))
+    esp32_description = ParameterValue(Command(esp32_xacro), value_type=str)
 
     def spawner(*args):
         return Node(
@@ -69,7 +115,11 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('hardware', default_value='sim',
-                              description='sim (Gazebo, gz_ros2_control) or mock'),
+                              description='sim (Gazebo, gz_ros2_control), mock, or esp32 '
+                              '(the real drive)'),
+        *[DeclareLaunchArgument(name, default_value='',
+                                description=f'esp32: {text}{ESP32_ARG_HELP}')
+          for name, text in ESP32_ARGS.items()],
         DeclareLaunchArgument('reference_topic', default_value='/cmd_vel_safe',
                               description='The drive reference: the safety gate output, or '
                               '/cmd_vel to bypass the gate (mock dry runs only)'),
@@ -89,6 +139,21 @@ def generate_launch_description():
             # The controller manager takes the description from robot_state_publisher.
             remappings=[('~/robot_description', '/robot_description')],
             condition=is_mock,
+        ),
+        Node(
+            package='robot_state_publisher',
+            executable='robot_state_publisher',
+            output='screen',
+            parameters=[{'robot_description': esp32_description}],
+            condition=is_esp32,
+        ),
+        Node(
+            package='controller_manager',
+            executable='ros2_control_node',
+            output='screen',
+            parameters=[controllers, controllers_hardware],
+            remappings=[('~/robot_description', '/robot_description')],
+            condition=is_esp32,
         ),
 
         spawner('joint_state_broadcaster'),

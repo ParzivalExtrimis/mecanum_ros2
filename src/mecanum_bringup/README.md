@@ -7,8 +7,10 @@ Top-level launch files and RViz configurations for the mecanum base.
 | `robot.launch.py` | 1 | Simulation (ros2_control drive) or hardware base (open-loop driver), L2 perception and LIO odometry |
 | `hardware_sensors.launch.py` | paused hardware stages 3H, 4H | Real L2: driver, URDF TF, self-filter, scan and the sensors RViz view; LIO with `lio:=true`. No drive node. |
 | `mapping.launch.py` | 5 | Simulation: `robot.launch.py`, slam_toolbox mapping and RViz on `rviz/mapping.rviz` |
-| `navigation.launch.py` | 6, planned | Robot, EKF, localization and Nav2 |
+| `navigation.launch.py` | 6 | Simulation: `robot.launch.py`, localization (AMCL or slam_toolbox) and Nav2, with RViz on `rviz/navigation.rviz` |
 | `mission.launch.py` | 7, planned | Navigation plus docking and the mission executive |
+| `drive_test.launch.py` | hardware stage 5H | The real drive: `mecanum_controllers` on the ESP32 (`hardware:=esp32`), the safety gate watching `/joint_states`, RViz on `rviz/drive_test.rviz` (`rviz:=true`). For teleop and tuning; `docs/hardware_drive_test.md` |
+| `teleop.launch.py` | any | `teleop_twist_keyboard` with the drive-test defaults (stamped, `base_footprint`, 0.1 m/s, 0.3 rad/s) in its own terminal window; `speed:=`, `turn:=`, `terminal:=` |
 
 ## `robot.launch.py`
 
@@ -86,6 +88,61 @@ tools/map_check.py src/mecanum_navigation/maps/restroom.yaml
 For a repeatable map, `tools/map_route.py` drives a fixed route through the restroom world
 instead of teleop. How to map with a lidar that sees only the front, and what the map misses:
 `src/mecanum_localization/README.md`, "Mapping".
+
+## `navigation.launch.py`
+
+Navigates in simulation (plan Phase 6): `robot.launch.py` (Gazebo, the drive, the EKF, the
+safety gate), `mecanum_navigation/localization.launch.py` and
+`mecanum_navigation/nav2.launch.py`. RViz starts with `rviz/navigation.rviz`: the map, the
+keepout mask, both costmaps, the voxels, the plans, the AMCL particles, the collision
+monitor's polygons and the Nav2 panel. Give goals with the "Nav2 Goal" tool and a start pose
+with "2D Pose Estimate".
+
+```bash
+ros2 launch mecanum_bringup navigation.launch.py                              # Gazebo GUI + RViz
+ros2 launch mecanum_bringup navigation.launch.py gui:=false rviz:=false       # headless
+ros2 launch mecanum_bringup navigation.launch.py localization:=slam_toolbox   # needs the pose graph
+tools/nav_check.py                                                            # the Phase 6 checks
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `localization` | `amcl` | `amcl` (map_server + AMCL) or `slam_toolbox` (localization mode on the pose graph). Only one publishes `map -> odom` |
+| `map` | `mecanum_navigation/maps/restroom.yaml` | The map for map_server (AMCL) |
+| `posegraph` | `mecanum_navigation/maps/restroom` | The pose graph for slam_toolbox, without `.posegraph`. It is not in git: make it with `tools/map_route.py` and `tools/save_map.py restroom`, then rebuild |
+| `keepout` | `true` | Use the keepout mask |
+| `keepout_mask` | `mecanum_navigation/maps/restroom_keepout.yaml` | The mask, from `tools/make_keepout_mask.py` |
+| `mark_max_range` | `0.4` | The largest ultrasonic range the local costmap may mark (decision 0005); 0 is the sensor's maximum. 0.4 m is the D6-a fallback, on since Phase 6 measured phantom obstacles in the doorway |
+| `rviz`, `rviz_config` | `true`, `rviz/navigation.rviz` | RViz |
+
+Every `robot.launch.py` argument can be given too. The map matches `restroom.sdf` only.
+
+Velocity commands: Nav2's go through the velocity smoother and the collision monitor to
+`/cmd_vel`, and from there through the safety gate. Teleop and the test tools publish on
+`/cmd_vel` directly, so they pass the safety gate but not the collision monitor.
+
+## `drive_test.launch.py`
+
+Drives the real base on the ESP32 drive (hardware stage 5H; procedure, protocol and results in
+`docs/hardware_drive_test.md`). It starts `mecanum_controllers/controllers.launch.py
+hardware:=esp32` (robot_state_publisher, `ros2_control_node` on `mecanum_hardware/Esp32System`,
+the spawners, with `config/controllers_hardware.yaml`), the safety gate watching `/joint_states`
+only (no sensor is fitted for this stage), and RViz with `rviz:=true`. There is no EKF: the
+drive controller publishes `odom → base_footprint`. Every ESP32 argument passes through
+(`port`, `pulses_per_rev`, `counts_per_wheel_rev`, `motor_for_wheel`, `dir_invert`,
+`enc_invert`, `watchdog_ms`, `accel_backstop`, `max_wheel_speed`, `following_error_limit`). Left
+out, each takes its default from `mecanum_controllers/urdf/mecanum_esp32.urdf.xacro` (the
+measured values; `docs/drive_firmware.md`, section 5).
+
+```bash
+ros2 launch mecanum_bringup drive_test.launch.py rviz:=true   # the xacro defaults
+ros2 launch mecanum_bringup drive_test.launch.py following_error_limit:=0.05   # one override
+ros2 launch mecanum_bringup teleop.launch.py   # opens a teleop window: type there
+tools/drive_monitor.py      # per-wheel state; tools/drive_tune.py for the ladders
+```
+
+`robot.launch.py sim:=false` still starts the open-loop `esp32_driver`; it moves to this drive
+once stage 5H passes.
 
 ## `hardware_sensors.launch.py`
 
