@@ -1,0 +1,17 @@
+# Build context for jetson/Dockerfile: only what the robot image needs. The repository holds
+# multi-GB recordings, build trees and .git, which must never be sent to the Docker daemon.
+# Everything in src/ except the simulation and the L2 driver (off the robot in this phase).
+*
+!src
+src/mecanum_simulation
+src/mecanum_lidar
+!tools
+!jetson
+jetson/data
+jetson/logs
+jetson/results
+**/__pycache__
+**/.pytest_cache
+# slam_toolbox pose graphs (large, and only the laptop's); maps for the robot live in /data/maps.
+src/mecanum_navigation/maps/*.posegraph
+src/mecanum_navigation/maps/*.data

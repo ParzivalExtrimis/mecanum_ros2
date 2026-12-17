@@ -112,7 +112,7 @@ def test_sequence_params():
 
 def test_launch_routes_docking_velocity():
     """The docking server's velocity goes into Nav2's chain (smoother, collision monitor)."""
-    with open(os.path.join(PKG, 'launch', 'washroom_demo.launch.py')) as f:
+    with open(os.path.join(PKG, 'launch', 'washroom_layer.launch.py')) as f:
         tree = ast.parse(f.read())
     found = False
     for node in ast.walk(tree):

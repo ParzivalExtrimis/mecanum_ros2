@@ -1,0 +1,47 @@
+# The robot container on the Jetson: the whole non-simulation workspace (jetson/Dockerfile).
+# From the repository root:
+#     docker compose -f jetson/compose.yaml build
+#     docker compose -f jetson/compose.yaml up -d robot      # the base, and from now on at boot
+#     docker compose -f jetson/compose.yaml exec robot bash  # a shell beside it
+#     docker compose -f jetson/compose.yaml exec robot \
+#         ros2 launch mecanum_bringup hardware_apps.launch.py mode:=navigation map:=/data/maps/<name>.yaml
+#     docker compose -f jetson/compose.yaml down              # stop, and no autostart until up
+#
+# robot runs jetson/start_base.sh: it waits for the /dev/mecanum_* names, then starts
+# hardware.launch.py (drive, both sensor boards, the C1, the EKF, the safety gate). The
+# e-stop cuts all power, so every stop is a cold boot: with restart: unless-stopped and the
+# Docker service enabled, the base comes back by itself at power-up (unless the last command
+# was down). The applications (hardware_apps.launch.py) are started by hand beside it.
+#
+# MECANUM_LAUNCH replaces the command, e.g. the drive alone for the on-blocks motor check:
+#     MECANUM_LAUNCH="ros2 launch mecanum_bringup drive_test.launch.py port:=/dev/mecanum_drive" \
+#         docker compose -f jetson/compose.yaml up -d robot
+# The container then restarts with that command at boot too, until the next plain up -d.
+#
+# ./data (jetson/data, not in git) is /data in the container: maps (/data/maps), recordings
+# and anything else that must outlive the container. ./logs keeps the ROS logs.
+
+services:
+  robot:
+    image: mecanum-robot:latest
+    build:
+      context: ..
+      dockerfile: jetson/Dockerfile
+    container_name: mecanum-robot
+    network_mode: host        # DDS discovery with the laptop, the panel's ports; no mapping
+    ipc: host                 # DDS shared memory between processes
+    privileged: true          # every USB serial and input device, also after a replug
+    volumes:
+      - /dev:/dev             # the udev links /dev/mecanum_* and the pad appear and vanish live
+      - /run/udev:/run/udev:ro
+      - ./data:/data          # maps, recordings
+      - ./logs:/root/.ros/log # ROS logs survive the container
+    environment:
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+      - ROS_AUTOMATIC_DISCOVERY_RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
+    stop_signal: SIGINT       # ros2 launch shuts its nodes down cleanly on SIGINT
+    stop_grace_period: 20s
+    command: ["bash", "-c", "${MECANUM_LAUNCH:-/ws/jetson/start_base.sh}"]

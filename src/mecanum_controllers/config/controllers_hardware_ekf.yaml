@@ -1,0 +1,7 @@
+# Overlay on controllers_hardware.yaml (controllers.launch.py hardware:=esp32 odom_tf:=false):
+# an EKF owns odom -> base_footprint (mecanum_bringup hardware.launch.py ekf:=true, with
+# mecanum_localization config/ekf_hardware.yaml), so the drive controller publishes only
+# /wheel/odometry, as in simulation.
+mecanum_drive_controller:
+  ros__parameters:
+    enable_odom_tf: false

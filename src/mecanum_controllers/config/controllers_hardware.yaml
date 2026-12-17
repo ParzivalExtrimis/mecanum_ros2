@@ -8,8 +8,9 @@
 # values are recorded in decision 0007 (to be written at the end of T5).
 mecanum_drive_controller:
   ros__parameters:
-    # No EKF on the hardware yet: the drive controller owns odom -> base_footprint, from the
-    # encoder counts (remapped to /tf in controllers.launch.py).
+    # Without an EKF (drive_test.launch.py) the drive controller owns odom -> base_footprint,
+    # from the encoder counts (remapped to /tf in controllers.launch.py). hardware.launch.py runs
+    # the EKF and turns this off with controllers_hardware_ekf.yaml (odom_tf:=false).
     enable_odom_tf: true
 
     # Speed limits (m/s, rad/s): STAND-IN, T3 starting values.

@@ -11,6 +11,7 @@
 
   <exec_depend>joint_state_publisher</exec_depend>
   <exec_depend>joy</exec_depend>
+  <exec_depend>laser_filters</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>mecanum_base</exec_depend>
@@ -22,12 +23,16 @@
   <exec_depend>mecanum_navigation</exec_depend>
   <exec_depend>nav2_rviz_plugins</exec_depend>
   <exec_depend>mecanum_safety</exec_depend>
+  <exec_depend>mecanum_sensors</exec_depend>
   <exec_depend>mecanum_simulation</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>rplidar_ros</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <exec_depend>teleop_twist_joy</exec_depend>
   <exec_depend>teleop_twist_keyboard</exec_depend>
   <exec_depend>xacro</exec_depend>
+  <!-- hardware_apps.launch.py mode:=washroom also runs mecanum_washroom_demo, looked up at launch
+       time: that package depends on this one, so declaring it here would be a cycle. -->
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

@@ -1,17 +1,30 @@
 # Hardware transition plan
 
-This is the plan for taking the stack from simulation to the real robot. It is used when the
-sim track in `docs/plan.md` is complete. Until then it is a living register, so that the sim
-track's decisions and shortcuts are recorded where the hardware work will meet them.
+This is the plan for taking the stack from simulation to the real robot, and the register of
+hardware facts, assumptions and shortcuts that the plan depends on.
 
-**Status (2026-10-16): paused.** Stages 3H and 4H had started. Their progress, data and
-findings are kept in [section 6](#6-paused-work-3h-and-4h) and in the procedure documents, so
-they can resume without redoing anything.
+**Current phase (2026-12-17): containerization, the workspace on the Jetson.** Stage
+[CH](#ch-the-workspace-on-the-jetson). Everything the robot needs, except the simulation and
+the L2, moves from the development laptop to the Jetson Orin Nano. It runs there in one Docker
+container (`jetson/`):
+- the **base** (drive, sensor boards, C1, EKF, safety gate) starts by itself at every power-up;
+- the **applications** start beside it with `hardware_apps.launch.py mode:=…`: mapping,
+  navigation, washroom docking, the booth demo and PS5 teleop.
 
-**Next (2026-11-11): the drive.** With the encoder tap
-([decision 0006](decisions/0006-wheel-state-from-tapped-encoders.md)), stage
-[5H](#5h-esp32-drive-on-the-tapped-encoders) is the drive transition plan, and the next
-hardware work.
+From this phase on, every hardware stage (6H to 8H) runs on the Jetson, not on the laptop. The
+laptop keeps RViz, development and the simulation. The verification procedure is
+`jetson/AGENT_SETUP.md`; operation is `jetson/README.md`.
+
+**Earlier phases.**
+- **The drive (2026-11-11 to 2026-12-14).** Stage
+  [5H](#5h-esp32-drive-on-the-tapped-encoders), with the encoder tap
+  ([decision 0006](decisions/0006-wheel-state-from-tapped-encoders.md)): firmware, the
+  `Esp32System` plugin, the on-blocks checks; WiFi firmware 0.2 for the laptop.
+- **Sensor installation (2026-11-16).** The front and rear sensor boards, their udev names, the
+  first container (drive, sensors and gate only).
+- **3H and 4H (paused since 2026-10-16).** The L2 and LIO. Their progress, data and findings are
+  kept in [section 6](#6-paused-work-3h-and-4h) and in the procedure documents. They wait for
+  the L2's return to the robot.
 
 **Superseded strategy (2026-10-27).** The robot model was replaced (model v2: the L2 upright on
 the robot's top, plus a D435i, a 2D lidar, ultrasonics, cliff sensors and bumpers), and the new
@@ -76,16 +89,77 @@ At the end of each sim phase, and whenever a sim-only shortcut is taken:
   ESP32, read as square waves ([decision 0006](decisions/0006-wheel-state-from-tapped-encoders.md)).
   Built by the owner; **its electrics are not verified and are out of this project's scope**
   (see stage 5H, "Not verified").
-- **The development laptop,** which runs everything for now.
+- **The development laptop.** Since stage CH it runs RViz, development and the simulation; the
+  robot's software runs on the Jetson.
+- **Electronics layout (owner, 2026-11-16).** The Jetson is the central computer. Into it go:
+  the drive ESP32 (USB serial, CH340); a **front sensor ESP32** and a **rear sensor ESP32**
+  (USB serial), each reading the two ultrasonics and the two cliff ToF sensors at its end; the
+  L2 (Ethernet); the RPLIDAR C1 (USB); the D435i (USB 3).
+- **The Jetson runs the workspace in a Jazzy container (2026-12-17).** The workspace is Jazzy
+  (Ubuntu 24.04) and JetPack 6 is Ubuntu 22.04, so ROS lives in a `ros:jazzy-ros-base` image
+  (`jetson/Dockerfile`). The host keeps only the kernel, USB, Bluetooth, Docker and the udev
+  names. The image holds every package except `mecanum_simulation` and `mecanum_lidar`; its
+  dependencies come from rosdep, with the simulation, L2 and GUI keys skipped. Stage CH.
+- **The drive link on the robot is USB (2026-12-17).** Drive firmware 0.2 serves USB (921600)
+  and WiFi (TCP 3333) at once; the first host to send a valid frame owns the drive until 2 s of
+  silence or a TCP close. On the robot the Jetson drives it over USB (`/dev/mecanum_drive`, a
+  200 ms watchdog). WiFi (500 ms watchdog, 300 ms host stale limit) is a laptop option only: it
+  stalled for seconds with the board on the robot (2026-12-15). Opening the USB port resets the
+  board, which drops a WiFi host.
+- **The L2 is off the robot in the containerization phase (owner, 2026-12-17).** No L2 driver,
+  no LIO and no L2 perception in the image; the EKF runs without its gyro (H1) and Nav2 without
+  its cloud (H2). Its udev name (`/dev/mecanum_l2`) stays for its return.
+- **No bumpers (owner, 2026-11-16).** The robot has no bumper switches. On hardware the gate
+  runs with `watch_bumpers` off, and nothing publishes `/bumper/*`. Decision D2 (bumper
+  protrusion) no longer applies to this robot.
+- **The e-stop cuts the power supply (owner, 2026-11-16).** A press is a total power loss,
+  the Jetson included. ROS cannot see an "e-stop pressed" state, and every restart is a cold
+  boot. On hardware `/estop` is published once as `false` at bringup.
+- **Front sensor board (flashed 2026-11-16).** A classic ESP32 with a CP2102N USB bridge, so it
+  has a unique `/dev/serial/by-id` name, unlike the drive's CH340. The wiring was found by a
+  probe:
+  - ultrasonic TX lines on GPIO 18 and 25;
+  - I2C on SDA 21 / SCL 22;
+  - the cliff sensors' XSHUT on 33 (left) and 32 (right).
+
+  Left and right were checked by the owner's cover test: the ultrasonics were right as probed
+  (left 18, right 25), and the cliff pair was swapped and then fixed. Firmware `firmware/mecanum_sensor_esp32` (protocol in
+  its README). At rest it read the cliff floor at about 150 mm (left) and 122 to 128 mm (right), against the URDF's 119 mm
+  (STAND-IN).
+- **Rear sensor board (flashed 2026-11-16).** A classic ESP32 with a **CH340**, the same bridge
+  as the drive board, so the two have identical USB names. They are told apart by asking each
+  board for its HELLO when it is plugged in (`jetson/udev/`: `/dev/mecanum_drive`,
+  `/dev/mecanum_front`, `/dev/mecanum_rear`). The wiring is the same as the front board's,
+  except that the cliff pair is the other way round: left XSHUT is 32 and right is 33 (the
+  owner's cover test). At rest its cliff sensors read **about 180 mm (left)** and 123 mm
+  (right). The left reading is above the gate's 169 mm drop threshold, so the gate would block
+  until the mount is checked or `floor_distance` is set per sensor.
+- **No camera (owner, 2026-11-16).** The robot has no D435i fitted. Open item: on 2026-11-16 a
+  D435i (8086:0b3a, declaring 496 mA) was found plugged into the sensor hub on the laptop's
+  bench; whether it stays out of the hub on the robot is to be confirmed (it would load the
+  hub's power, A17). Nothing in front sees low
+  obstacles below the C1's 0.13 m plane, or overhangs between the C1 and the L2's view. Only
+  the ultrasonics at 0.30 m with their wide cone are left for those. The gate runs with
+  `watch_d435i` off, and the D435i sources leave the costmaps and the collision monitor. The
+  EKF E1 never used its IMU.
+- **The L2 and the C1 connect over USB (owner, 2026-11-16).** (The L2 is off the robot for now,
+  see above.) The L2 runs serial (work mode
+  bit 3 set, at 4 Mbaud) instead of Ethernet. USB serial crashed the laptop's AMD xHCI; the
+  Jetson has another controller, which is untested with it. USB names: see `jetson/udev/`
+  (`/dev/mecanum_lidar_2d`, `/dev/mecanum_l2`).
+- **One 1-to-7 USB hub (owner, 2026-11-16)** carries the sensors to one Jetson USB port. Its
+  risks and checks are assumption A17.
+- **The cliff ToF modules are VL53L0X, not the BOM's VL53L1X** (found 2026-11-16 by their ID
+  register). They range to about 2 m with a 25° cone; the sim models a VL53L1X (27°, 4 m).
+  This makes no difference to the drop check.
 
 ### Not available yet
 
 | Item | Blocks |
 |---|---|
-| ESP32 firmware protocol (framing, rates, timeout, units, motor IDs, watchdog) | 5H, 7H-b, 8H |
-| ESP32 firmware for the encoder tap: counting, following error, state report (`docs/encoder_upgrade.md` section 0) | Stage 5H, and with it the EKF on hardware |
-| The BOM parts: RPLIDAR C1, ultrasonics, cliff ToF, bumper switches, E-stop, drive relay, sensor hub | Their drivers; any driving (E-stop) |
-| Onboard computer OS and ROS distro on the Jetson Orin Nano Super | Untethered runs |
+| The image built and verified on the Jetson (`jetson/AGENT_SETUP.md`; written 2026-12-17, never built: the laptop has no Docker) | Stage CH, and every later stage |
+| The real map of the site, and the dock poses and keepout mask on it (H3) | 7H, 8H, the booth (S11) |
+| The L2 on the robot, and with it LIO and the EKF's gyro (H1) | 3H, 4H; the L2 sources of Nav2 (H2) |
 | Physical dock and its design | 8H |
 | Arm specification | The dock accuracy target, the arm self-filter |
 | Real site floor plan | The site map and mission poses (`STANDINS.md`) |
@@ -120,10 +194,12 @@ The hardware stages, procedures and tools depend on these. Changing one is a rev
 | L2 topics | `/l2/points` (PointCloud2 in `l2_lidar`: x y z intensity time ring; `time` = float32 s after the stamp), `/l2/imu` (`l2_imu`); reliable QoS | 3H, 4H, all later |
 | Filtered cloud and scan | `/l2/points_filtered` in `l2_lidar`; `/scan` in `base_footprint` | 3H, 4H, 6H, 7H |
 | Odometry | `/odom` (`nav_msgs/Odometry`, `odom → base_footprint`, planar) | 4H to 8H, `tools/lio_marks.py` |
-| TF ownership | `map → odom`: slam_toolbox or AMCL. `odom → base_footprint`: the odometry adapter (an EKF after the encoder upgrade). The rest: robot_state_publisher. | All |
-| Drive input | Since the sim build: every source publishes `TwistStamped` on `/cmd_vel`; the safety gate forwards `/cmd_vel_safe` to `mecanum_drive_controller` (ros2_control). On hardware the open-loop `esp32_driver` (`Twist` on `/cmd_vel`) stays until stage 5H replaces it. | 5H, 7H-b, 8H |
+| TF ownership | `map → odom`: slam_toolbox or AMCL. `odom → base_footprint`: the EKF, in sim and on the robot (`hardware.launch.py ekf:=true`; without it, the drive controller, as in `drive_test.launch.py`). The rest: robot_state_publisher. | All |
+| Drive input | Every source publishes `TwistStamped` on `/cmd_vel`; the safety gate forwards `/cmd_vel_safe` to `mecanum_drive_controller` (ros2_control), on hardware through `mecanum_hardware/Esp32System`. The open-loop `esp32_driver` (`robot.launch.py sim:=false`) is no longer on the robot's path. | 5H, 7H-b, 8H |
 | Wheel state | ros2_control position and velocity state per wheel joint, from tapped encoder counts through `mecanum_hardware`'s `WheelEncoder` (decision 0006); `/joint_states`, `/wheel/odometry` | 5H onward |
-| Hardware launch | `mecanum_bringup hardware_sensors.launch.py` with `lio:=`, `lio_config:=`, `replay:=` | 3H, 4H |
+| Hardware launch | The base: `mecanum_bringup hardware.launch.py` (drive, sensor boards, C1, EKF, gate; started at boot by `jetson/start_base.sh`). The applications: `hardware_apps.launch.py mode:=mapping\|navigation\|washroom\|booth\|none teleop:=ps5\|none`. On the laptop with the L2: `hardware_sensors.launch.py` with `lio:=`, `lio_config:=`, `replay:=` | CH, 6H to 8H; 3H, 4H |
+| Device names | `/dev/mecanum_drive`, `/dev/mecanum_front`, `/dev/mecanum_rear`, `/dev/mecanum_lidar_2d`, `/dev/mecanum_l2`, from the firmware HELLO and the C1's serial (`jetson/udev/`) | The base, `hardware_check.py`, `AGENT_SETUP.md` |
+| Robot data | `/data` in the container, `jetson/data/` on the Jetson: maps in `/data/maps` (`tools/save_map.py --dir /data/maps`) | Mapping, navigation, docking |
 | Recording | `ros2 bag record /l2/points /l2/imu /odom /lio/raw_odom /tf_static`, started before LIO | 4H onward; replayable through `replay:=true` |
 | Mount | The properties `l2_mount_x/y/z` and `l2_cable_yaw` in `mecanum_description/urdf/sensors/unitree_l2.xacro`: upright, (−0.100, 0, 0.767) m in `base_footprint`, cable to the rear (stand-in) | 3H; frames, self-filter and sim follow |
 | Other sensors | The sensor contract in `docs/plan.md` (topics and frames of the D435i, 2D lidar, ultrasonics, cliff ToF, bumpers, E-stop) | Their future drivers |
@@ -142,7 +218,7 @@ it is wrong, and when to re-score it.
 | A5 | **The rear ultrasonics cover rear safety** in the near field, with the L2 beyond about 3 m. | The upright L2 sees nothing low within about 3 m in any direction, and the 2D lidar sees only the front 200°. Simulated (plan Phase 2): the rear ultrasonics hold their range, but in a 6° high beam at 0.30 m, so low objects pass under them (the 5 cm threshold and the 9 cm wall do), and a real beam may hear the floor. Stopping on them is plan Phase 6. | Medium | Reverse motion restricted further, or another rear sensor. | 7H-b, 8H | Plan Phase 6 |
 | A6 | **Re-scored (2026-11-11):** the motor encoders are read through the encoder tap (decision 0006) and the drive moves to ros2_control on hardware with `mecanum_hardware/Esp32System` (stage 5H). Confidence **Medium**: the firmware and the tap's electrics are unverified. Earlier (2026-10-27) superseded; originally: **Open-loop drive through the ESP32,** no ros2_control (decision 0001); the firmware takes wheel commands and stops on link loss. | Firmware protocol unknown. | Medium | If the firmware runs closed-loop wheel speeds or reports encoders, move to ros2_control earlier (`docs/encoder_upgrade.md`). The `/cmd_vel` contract survives. | 5H, 7H-b, 8H | When the protocol is known |
 | A7 | **Superseded (2026-10-27):** wheel speed is closed-loop with encoders; no open-loop calibration phase. Previously: **Open-loop calibration from LIO odometry** gives commanded and achieved velocity within tolerance on the real floor. | Sim only, with an ideal plant and dry friction. Restroom floors can be wet. | Low | Closed-loop speed control (encoders) or online velocity correction. | 5H, 7H-b, 8H | Phase 5 |
-| A8 | **The onboard computer can run the stack** (L2 driver, LIO, slam_toolbox or AMCL, Nav2 with MPPI and the voxel layer). | rko_lio used 6 to 15% of one laptop core. Nav2 not yet measured. | Medium | A bigger computer, or lighter components (for example a 2D costmap). The vendored L2 SDK supports aarch64. | All untethered work | Phase 7 |
+| A8 | **The Jetson Orin Nano can run the stack.** Re-scored 2026-12-17: in the containerization phase it runs the base, slam_toolbox or AMCL, and Nav2 with MPPI and 2D costmaps (no voxel layer, no L2, no LIO). | rko_lio used 6 to 15% of one laptop core. Nothing measured on the Jetson yet: `AGENT_SETUP.md` records the load with the base alone (8.4) and with Nav2 (11.3). | Medium | Lighter settings (MPPI batch size and rate, costmap rates), or move the voxel layer and LIO off the default when the L2 returns. The vendored L2 SDK supports aarch64. | CH, all untethered work | Stage CH, step 11.3 |
 | A9 | **The L2 link is reliable for a full mission,** and the stack survives a dropout. | Ethernet stream stopped once for 23 min after 15.5 min. LIO did not recover. Serial stopped after about 7 s. | Low | Driver reconnect logic; LIO reset and the adapter re-zeroing; mission abort on sensor loss. Possibly a hardware cause: cable, power, network config. | 4H onward | Before 4H resumes |
 | A10 | **Host-clock stamping is accurate enough** (`use_system_timestamp: true`; the cloud stamp is the sweep start, IMU stamped on receipt). | Replay with stamps moved to the sweep end changed nothing while still. Motion untested. | Medium | Hardware time sync, or a measured offset. | 4H | 4H stage 2 |
 | A11 | **2D mapping on the 0.10 to 0.50 m band of the cloud** gives a good restroom map. Superseded (2026-10-27): the map comes from the 2D lidar (plan Phase 5); the same glass, mirror and tile risk applies to it. | Sim only. Restrooms have mirrors, glass and shiny tiles, which the sim does not model. | Medium | Different band, filters for reflections, or 3D mapping. | 6H, 7H | Phase 6 |
@@ -150,6 +226,8 @@ it is wrong, and when to re-score it.
 | A13 | **A CropBox self-filter is enough** until the arm arrives. | Sim, new mount: 0.6% of the points hit the robot (the top of the tall box), all removed. The previous mast's 75 real points per cloud outside the box do not carry over. | High until the arm arrives | URDF-based self-filter earlier. | 3H, 4H, 7H | 3H stage 2 |
 | A14 | **The laptop and later the onboard computer can share the L2 subnet** (192.168.1.0/24) with site Wi-Fi. | NetworkManager profile with a /32 route works on the laptop. | High | Re-address the L2 (needs a one-time serial write). | All | Onboard computer choice |
 | A15 | **Booth demo inputs on the robot:** something publishes `/estop` (`std_msgs/Bool`, transient local) from the hardware e-stop's state, the controller's STOP is button 1 on `/joy`, and the panel is a browser on an 800 × 480 touchscreen pointed at `http://<sbc>:8080/panel/`. | Sim: the sim controls publish `/estop`; no real e-stop reader, controller or display exists yet. | Medium | Add an e-stop reader node (the e-stop still cuts motor power on its own); change `joy_stop_button`; the panel scales to other screen sizes, but the layout was drawn for 800 × 480. | Booth demo | Before the show |
+| A17 | **One 1-to-7 USB hub to one Jetson port carries the sensors** (the L2, the C1 and the two sensor boards; the drive board is preferably on its own Jetson port). | Data rate: below 1 MB/s in all, so USB 2.0 is ample. The L2's 4 Mbaud stream is the largest. On a single-TT hub, all full-speed devices share one 12 Mb/s translator; the load is about 5 to 6 Mb/s. Power: the C1 and the three boards draw roughly 0.5 to 0.8 A at 5 V, more at the C1's motor start, which is over a 0.5 A USB 2.0 port and close to 0.9 A on USB 3. Failure: the hub dropping takes out every sensor at once. The gate's lost-sensor watchdogs stop the robot within 0.25 to 1 s, except in Manual, where they are bypassed (A16). | Medium | A powered hub (its own 5 V from the robot's buck), the drive board on its own port, and a multi-TT hub if the soak test loses data. The nodes must reconnect after a re-enumeration (respawn). | Booth demo, all driving | Bench soak test before the floor tests |
+| A18 | **The container on JetPack is transparent to the robot** (stage CH): the base runs on the host's network and `/dev`, privileged, with the device names from the host's udev; USB re-enumeration reaches it live; DDS reaches the laptop's RViz; the base starts by itself after a power cut; the host clock is synchronized. | Written 2026-12-17; nothing run on the Jetson. On the laptop, the same launches pass on fake boards. | Medium | Per item: wait longer for the devices (`start_base.sh`), a CycloneDDS peer list for the laptop, a systemd unit instead of the restart policy, chrony. The architecture is unaffected. | CH and later | Stage CH |
 | A16 | **In Manual, the booth staff are the safety system.** Manual starts with its safety checks off (owner, 2026-11-16): the visitor hold, the cliff sensors, the bumpers and the lost-sensor watchdogs do not stop the base (`/safety/bypass`), and the booth controller on `/manual/cmd_vel` has no deadman of its own. Only the hardware e-stop and the drive's 0.25 s command timeout stop it. | Sim: the bypass, its 0.5 s expiry and the e-stop over it are tested (`test_safety_logic.py`, `tools/demo_check.py` stage 5). Nothing on the robot. | High | Staff must know this before driving: the e-stop within reach, the Manual screen's "Safety checks" switch on near a step or a crowd. If that is not enough, give the controller an enable button that the bypass needs, or keep the cliff block in force. | Booth demo | Before the show |
 
 ## 4. Sim-only shortcuts
@@ -170,16 +248,82 @@ Things the sim track does that hardware must replace or re-check. Each sim phase
 | S12 | Scripted visitor: a cylinder moved by `booth_visitor` (`/sim/visitor`) | Booth demo | The hold on real people in the real booth: legs, bags, a person half behind the counter |
 | S13 | The arm: every arm step a timed placeholder; the teleop gate's arm checks fail unless the development switch `/supervisor/dev/arm_checks_pass` is set | Booth demo | Arm integration: replace the placeholders and the three gate checks in `mecanum_demo`; never set the switch on the robot |
 
+### Hardware-only shortcuts
+
+Things the robot does differently from the simulation, for now, because a part is missing on
+the robot. Each one names what restores the simulation's behaviour.
+
+| ID | Shortcut | Introduced | Removed by |
+|---|---|---|---|
+| H1 | The EKF on the robot takes wheel odometry only (`mecanum_localization config/ekf_hardware.yaml`: E1 without `imu0`), because the L2's gyro is off the robot. The heading drifts with wheel slip. | Stage CH | The L2's return: restore `imu0` from `ekf.yaml`, and set the gyro's covariance (its driver publishes zero) |
+| H2 | Nav2 on the robot without the D435i and L2 sources (`mecanum_navigation config/nav2_hardware.yaml`): no voxel layer in either costmap; the collision monitor reads `/scan` and the four ultrasonics. Nothing low in front is seen below the C1's 0.13 m plane except by the ultrasonics. The image leaves out `spatio_temporal_voxel_layer`. | Stage CH | The L2's return: its `l2_mark` source and the voxel layer, and the package back in the image |
+| H3 | Stand-in poses on the robot: the washroom docks (`mecanum_washroom_demo config/docks.yaml`) are the simulated world's; there is no keepout mask for a real map (`keepout:=false` by default); AMCL starts at the map's origin unless `initial_*` is given. | Stage CH | 7H/8H: the real map, its keepout mask (`tools/make_keepout_mask.py`) and the dock poses recorded on it |
+
 ## 5. Stages
 
 The stages follow the sim phases. A stage starts only when its sim phase is done and its
-prerequisites exist. Motors are needed only from 5H on; 3H, 4H, 6H and 7H-a work with the
-robot pushed by hand. Every stage writes or extends a procedure in
+prerequisites exist. Since stage CH, every stage runs on the Jetson. The robot cannot be pushed
+by hand while the drive is powered (the closed-loop steppers hold), so 6H and 7H-a drive it
+with the pad, at low speed. Every stage writes or extends a procedure in
 `docs/hardware_<topic>_test.md` (prerequisites, numbered stages, acceptance, results log),
 replaces measured stand-ins in `STANDINS.md`, and stops for the owner's review.
 
+### CH: the workspace on the Jetson
+
+The containerization phase (2026-12-17). It comes after 5H's on-blocks work, and before every
+stage that drives on the floor.
+
+- **Confidence: Medium.** Everything runs on fake boards on the laptop, but nothing has been
+  built or run on the Jetson yet (A8, A17, A18).
+- **Depends on.** 5H's on-blocks checks (done 2026-11-14); the sensor boards (flashed
+  2026-11-16); contracts: hardware launch, device names, robot data, TF ownership; A8, A17, A18.
+- **What it consists of.**
+  1. **The image** (`jetson/Dockerfile`): `ros:jazzy-ros-base`, then rosdep on every
+     `package.xml` except the simulation's and the L2's, with the simulation, L2 and GUI keys
+     skipped. The workspace is built in a second layer, so that a code change does not
+     reinstall the dependencies.
+  2. **The container** (`jetson/compose.yaml`): host network and IPC, privileged, `/dev` and
+     `/run/udev`, `/data` for maps, `restart: unless-stopped`.
+     - Its default command, `jetson/start_base.sh`, waits for `/dev/mecanum_drive` (the drive's
+       plugin cannot retry a missing port), and for at most 30 s for the others.
+     - Then it runs the base.
+  3. **The base** (`hardware.launch.py`):
+     - the drive (`Esp32System` on USB) and both sensor boards (`sensor_hub`);
+     - the C1, cut to the front ±100°;
+     - the EKF (H1), which owns `odom → base_footprint`, as in simulation;
+     - the safety gate on the steady clock, watching the joint states, `/odom`, the scan, the
+       ultrasonics and the cliffs.
+  4. **The applications** (`hardware_apps.launch.py`):
+     - `mapping`: slam_toolbox;
+     - `navigation`: AMCL or slam_toolbox localization on a saved map, and Nav2 with H2;
+     - `washroom`: navigation, the docking server and the sequence (`start:=false` by default,
+       H3);
+     - `booth`: AMCL on the booth map and the demo stack with its pages;
+     - `teleop:=ps5` with `mapping` or `none` only (no deadman).
+
+     All of them run on the wall clock, without RViz.
+  5. **Verification:** `jetson/AGENT_SETUP.md`, for an agent on the Jetson, with the owner at
+     the robot.
+     - `tools/hardware_check.py`: `topics`, `sensors`, `lidar`, `motors` on blocks, and `apps`
+       per mode.
+     - The start at power-up after a reboot and an e-stop power cycle.
+     - No motion on the floor.
+- **Progress kept.** On the laptop (2026-12-17), on fake boards and a fake drive: the base with
+  the EKF, and every application mode launching. The launch and config tests pass. The
+  rosdep skip list resolves without Gazebo, RViz or the L2.
+- **Open work.** Build the image on the Jetson and run `AGENT_SETUP.md` steps 1 to 12, then
+  re-score A8, A17 and A18 from its results.
+- **Acceptance.**
+  - `AGENT_SETUP.md` steps 4 to 11 pass, except FAILs the owner accepts with a cause, such as
+    the rear-left cliff's floor distance.
+  - The base comes back by itself after a power cycle.
+  - The Jetson's load with Nav2 leaves headroom (A8).
+
 ### 3H: the L2 on the robot
 
+- **Waiting (2026-12-17)** for the L2's return to the robot. When it returns, it runs on the
+  Jetson: `mecanum_lidar` and the L2 keys go back into the image (`jetson/Dockerfile`), and its
+  driver starts from the base or a new application mode, over USB serial (`/dev/mecanum_l2`).
 - **Confidence: High** for the procedure and tools. **Medium** overall, because of A4, A5 and
   A13.
 - **Depends on.** Phase 3; contracts: L2 topics, filtered cloud, mount; A4, A5, A13, A9.
@@ -196,6 +340,8 @@ replaces measured stand-ins in `STANDINS.md`, and stops for the owner's review.
 
 ### 4H: LIO with the robot pushed by hand
 
+- **Waiting (2026-12-17)** for 3H. Since the EKF on wheel odometry owns `/odom` (decision
+  0003), LIO is an optional EKF input or an evaluation tool, not the robot's odometry.
 - **Confidence: Low.** The LIO method is an open decision (A1), and real motion is untested.
   The procedure, tools and recordings do not depend on which LIO runs behind `/odom`.
 - **Depends on.** Phase 4 (and its LIO decision), 3H stage 1; contracts: odometry, hardware
@@ -283,18 +429,28 @@ step 3 is T2, step 4 is T3 to T5.
 
 ### 6H: map the real restroom
 
-- **Confidence: Medium.** Depends on 4H working, and on A11.
-- **Depends on.** Phase 6, 4H; contracts: scan, odometry; A1, A4, A11.
-- **Steps.** `mapping.launch.py` gains a `sim:=false` path that reuses the hardware launch.
-  Map the room by pushing (or driving, after 5H). Check tape-measured distances, and look for
-  ghost walls from the robot itself, glass and mirrors. Keep the real map separate from the
-  sim map.
+- **Confidence: Medium.** Depends on the wheel odometry on the floor (5H step 4) and on A11.
+  It no longer depends on 4H: the map comes from the C1 with the EKF's odometry.
+- **Depends on.** CH, 5H step 4 (the robot driven on the floor at low speed); contracts: scan,
+  odometry, robot data; A11.
+- **Steps.**
+  1. On the Jetson: `hardware_apps.launch.py mode:=mapping teleop:=ps5`. Drive the room slowly
+     with the pad, with someone at the e-stop.
+  2. Save with `tools/save_map.py <name> --dir /data/maps`, and copy the map to the laptop.
+  3. Check tape-measured distances, and look for ghost walls from the robot itself, glass and
+     mirrors.
+  4. Keep the real map separate from the sim maps.
+  5. Draw its keepout mask (H3).
 - **Acceptance.** Distances within about 5 cm (stand-in).
 
 ### 7H: real localization, then autonomous driving
 
-- **7H-a, pushed. Confidence: Medium.** Load the 6H map and push the robot around;
-  localization must track and must recover from a wrong start.
+Both run on the Jetson: `hardware_apps.launch.py mode:=navigation map:=/data/maps/<name>.yaml`,
+with goals from RViz on the laptop.
+
+- **7H-a, driven by the pad. Confidence: Medium.** The pad cannot run beside Nav2. So localization
+  is checked with `mode:=navigation` while the pad runs in a separate `mode:=none teleop:=ps5`,
+  with no Nav2 goal active. Localization must track, and must recover from a wrong start.
 - **7H-b, driving. Confidence: Low-Medium.** A2, A5, A7 and A8 all meet here.
   - Needs 5H and a navigation speed cap.
   - Stages: short goals in open space; a box in the path must stop the robot; a rear-stop
@@ -306,9 +462,12 @@ step 3 is T2, step 4 is T3 to T5.
 
 - **Confidence: Low.** The dock design and the arm's tolerance are unknown (A12).
 - **Depends on.** Phase 8, 7H-b, a physical dock.
-- **Steps.** Record `home`, `staging_toilet_1` and `dock_toilet_1` on the 6H map with
-  `record_pose.py`; set dock tolerances from what can be measured; dock about 10 times and
-  measure repeatability; run the full mission under supervision.
+- **Steps.** All on the Jetson, with `hardware_apps.launch.py mode:=washroom`.
+  1. Record the station and urinal dock poses on the 6H map into a dock database on `/data`
+     (H3), and pass it with `docks:=`.
+  2. Set dock tolerances from what can be measured.
+  3. Dock about 10 times and measure repeatability.
+  4. Run the sequence (`start:=true`) under supervision.
 - **Acceptance.** The dock pose repeats within what the arm needs (a stand-in until the arm is
   specified).
 
@@ -316,11 +475,11 @@ step 3 is T2, step 4 is T3 to T5.
 
 | Item | Confidence | Notes |
 |---|---|---|
-| Onboard computer | Medium (A8) | Choose model, OS and ROS distro from the 4H and 7H CPU measurements. The laptop runs everything until then. |
+| Onboard computer | Medium (A8) | Chosen: the Jetson Orin Nano, JetPack 6 with Jazzy in a container (stage CH). The load is measured in `AGENT_SETUP.md` 8.4 and 11.3. |
 | Encoders | High for the plan; the timing is open | Follow `docs/encoder_upgrade.md`: `mecanum_controllers`, `mecanum_hardware`, an EKF. `publish_tf:=false` on the adapter hands `odom → base_footprint` to the EKF. |
 | Arm | Low | Needs a URDF-based self-filter that replaces the CropBox; moving arm points must not reach LIO. |
 | L2 link reliability | Low (A9) | Before 4H resumes: a long static run with the stream monitored. Then driver reconnect and LIO recovery if dropouts repeat. |
-| Booth demo on the SBC | Medium (A15) | The SBC runs the hardware bringup (drive, sensors, safety gate), localization on the real booth map with `amcl_params:=<mecanum_demo>/config/booth_amcl.yaml` and initial pose at home, and `mecanum_demo/demo.launch.py use_sim_time:=false`. One combined hardware launch is still to be written. Before the show: S11, the booth AMCL tuning on the real C1, the drive caps, and the hold radius with real people. |
+| Booth demo on the Jetson | Medium (A15) | `hardware_apps.launch.py mode:=booth` beside the base: AMCL with `booth_amcl.yaml` from the booth's home pose, and `demo.launch.py` on the wall clock. Pass the real booth map with `map:=`. Before the show: S11, the booth AMCL tuning on the real C1, the drive caps, and the hold radius with real people. |
 
 ## 6. Paused work: 3H and 4H
 
@@ -359,3 +518,6 @@ Kept so that the work resumes where it stopped.
 | 2026-11-12 | Stage 5H drive work: the ESP32 sketch (owner uploads), `mecanum_hardware/Esp32System`, the fake ESP32, `drive_test.launch.py`, the tuning tools and `docs/hardware_drive_test.md` (protocol, T0 to T5, limit rule). T0 passed. `mecanum_drive_controller` 4.42.1 found to leave three wheels running after a reference timeout when acceleration limits are set: no controller acceleration limits on the hardware. |
 | 2026-11-15 | Booth demo (`docs/demo_app.md`): shortcuts S11 to S13, assumption A15, and the SBC launch list under cross-stage items. |
 | 2026-11-16 | Booth demo round 2: assumption A16 (Manual with the safety checks off). |
+| 2026-11-16 | Sensor installation: the electronics layout (Jetson as the hub, front and rear sensor ESP32s), no bumpers, the e-stop as a power cut, no ROS on the Jetson yet, the cliff modules are VL53L0X. Both sensor boards were probed and flashed (`firmware/mecanum_sensor_esp32`), and udev names the three ESP32s by their HELLO (`jetson/udev/`). No camera; the L2 and C1 go over USB; one USB hub carries the sensors (A17). |
+| 2026-11-16 | Jetson bringup without the L2: `mecanum_sensors` (`sensor_hub`, fake board), `mecanum_bringup hardware.launch.py` (drive, both sensor boards, the C1 cut to ±100°, the gate on the steady clock), `tools/hardware_check.py` (topics, sensors, lidar, motors), the container (`jetson/Dockerfile`, `compose.yaml`) and `jetson/AGENT_SETUP.md` for an agent on a fresh Jetson. Dry-run on fake boards and a fake drive on the laptop: all checks pass. The image has not been built yet (no Docker on the laptop). |
+| 2026-12-17 | Containerization phase: the workspace on the Jetson (stage CH). The image now holds every package except the simulation and the L2 driver, with its dependencies from rosdep, and the container starts the base at power-up. The base gained the EKF (`ekf_hardware.yaml`, H1), and the new `hardware_apps.launch.py` runs mapping, navigation (with the overlay `nav2_hardware.yaml`, H2), washroom docking (the docking layer split out of the sim launch, H3), the booth demo and PS5 teleop on the robot. Also: `hardware_check.py apps`, `jetson/README.md`, and `jetson/AGENT_SETUP.md` rewritten for the full transition. Facts: the drive link is USB on the robot, the L2 is off it for now, and a D435i was seen on the hub. Contracts: hardware launch, device names, robot data, drive input, TF ownership. A8 re-scored, A18 added. 6H to 8H now run on the Jetson; 3H and 4H wait for the L2. |

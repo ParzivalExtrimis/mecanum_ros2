@@ -10,6 +10,8 @@ log/
 __pycache__/
 *.pyc
 firmware/*/build_*/
+jetson/logs/
+jetson/data/
 
 # WiFi credentials of the ESP32 sketches (copy secrets.h.example)
 firmware/*/secrets.h

@@ -27,9 +27,9 @@ It uses upstream nodes where they exist. Topics are identical with the real L2 d
 /lio/odom (sim)       Odometry, odom -> base_footprint, no TF
 /odom (hardware)      Odometry, plus the TF odom -> base_footprint
 
-/wheel/odometry + /l2/imu
-  -> ekf              robot_localization, simulation only
-/odom (sim)           Odometry, plus the TF odom -> base_footprint
+/wheel/odometry + /l2/imu (sim) or /wheel/odometry alone (the robot)
+  -> ekf              robot_localization
+/odom                 Odometry, plus the TF odom -> base_footprint
 
 /scan + TF odom -> base_footprint
   -> slam_toolbox     online async mapping (slam_mapping.launch.py)
@@ -112,6 +112,9 @@ config and no remappings.
 
 `ekf.launch.py` runs robot_localization's `ekf_node`, which `robot.launch.py` starts in
 simulation (`ekf:=false` turns it off, and then nothing publishes `odom -> base_footprint`).
+On the robot, `mecanum_bringup hardware.launch.py` starts it with `config/ekf_hardware.yaml`:
+this file without the gyro, because the L2 is off the robot for now (hardware shortcut H1 in
+`docs/hardware_transition.md`).
 
 | Input | Fields used | Why |
 |---|---|---|

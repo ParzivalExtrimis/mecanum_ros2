@@ -60,6 +60,11 @@ Only one of the two publishes `map -> odom`. `odom -> base_footprint` stays the 
 route_server (it needs a route graph, and a node that fails to configure stops the whole
 bringup) and docking_server (Phase 7).
 
+On the robot, `params_overlay:=config/nav2_hardware.yaml` is merged over `nav2.yaml`
+(`mecanum_bringup hardware_apps.launch.py` passes it). It takes out the D435i and L2 sources,
+which do not publish there: no voxel layer, and the collision monitor reads `/scan` and the
+four ultrasonics (hardware shortcut H2 in `docs/hardware_transition.md`).
+
 ```
 controller_server (MPPI), behavior_server --/cmd_vel_nav--> velocity_smoother
   --/cmd_vel_smoothed--> collision_monitor --/cmd_vel--> safety gate (mecanum_safety)

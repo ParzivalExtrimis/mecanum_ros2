@@ -333,3 +333,43 @@ def test_collision_monitor_ranges_come_from_the_relay():
         source = cm[f'us_{pos}']
         assert source['type'] == 'range'
         assert source['topic'] == f'/collision_monitor/ultrasonic/{pos}'
+
+
+def hardware_config():
+    """nav2.yaml with config/nav2_hardware.yaml merged in, as nav2.launch.py does."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'nav2_launch', os.path.join(PKG, 'launch', 'nav2.launch.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with open(NAV2) as f:
+        config = yaml.safe_load(f)
+    with open(os.path.join(PKG, 'config', 'nav2_hardware.yaml')) as f:
+        return module.merge(config, yaml.safe_load(f))
+
+
+def test_hardware_overlay_has_no_d435i_or_l2_source():
+    # Hardware shortcut H2: neither sensor publishes on the robot, and a silent collision
+    # monitor source stops the robot.
+    config = hardware_config()
+    monitor = config['collision_monitor']['ros__parameters']
+    sources = monitor['observation_sources']
+    assert sources == ['scan', 'us_front_left', 'us_front_right', 'us_rear_left',
+                       'us_rear_right']
+    for polygon in monitor['polygons']:
+        assert set(monitor[polygon]['sources_names']) <= set(sources), polygon
+    for costmap in ('local_costmap', 'global_costmap'):
+        plugins = config[costmap][costmap]['ros__parameters']['plugins']
+        assert 'voxel_layer' not in plugins
+        assert plugins[-1] == 'inflation_layer'
+    assert 'range_layer' in config['local_costmap']['local_costmap']['ros__parameters']['plugins']
+
+
+def test_hardware_overlay_changes_only_sources():
+    with open(NAV2) as f:
+        base = yaml.safe_load(f)
+    config = hardware_config()
+    for costmap in ('local_costmap', 'global_costmap'):
+        before = base[costmap][costmap]['ros__parameters']
+        after = config[costmap][costmap]['ros__parameters']
+        assert {k for k in after if after[k] != before.get(k)} == {'plugins'}

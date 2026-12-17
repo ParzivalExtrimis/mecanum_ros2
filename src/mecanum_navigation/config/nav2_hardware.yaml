@@ -1,0 +1,30 @@
+# Overlay on nav2.yaml for the real robot (nav2.launch.py params_overlay:=..., which
+# mecanum_bringup hardware_apps.launch.py passes). Merged key by key into nav2.yaml; a list here
+# replaces the list there.
+#
+# Hardware shortcut H2 in docs/hardware_transition.md: the robot has no D435i, and the L2 is off
+# it in the containerization phase. Their sources are taken out, because the collision monitor
+# stops the robot for a source that never publishes (source_timeout), and the voxel layer would
+# only ever hold nothing. What is left: the C1's /scan (front +-100 deg) and the four
+# ultrasonics (range_layer in the local costmap, four range sources in the collision monitor).
+# Restore the L2 sources when it returns; nothing low is seen in front below the C1's plane.
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      plugins: ["keepout_layer", "obstacle_layer", "range_layer", "inflation_layer"]
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      plugins: ["static_layer", "keepout_layer", "obstacle_layer", "inflation_layer"]
+
+collision_monitor:
+  ros__parameters:
+    FrontStop:
+      sources_names: ["scan", "us_front_left", "us_front_right"]
+    FrontSlowdown:
+      sources_names: ["scan", "us_front_left", "us_front_right"]
+    FootprintApproach:
+      sources_names: ["scan"]
+    observation_sources: ["scan", "us_front_left", "us_front_right",
+                          "us_rear_left", "us_rear_right"]

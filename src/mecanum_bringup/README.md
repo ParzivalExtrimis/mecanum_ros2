@@ -10,6 +10,9 @@ Top-level launch files and RViz configurations for the mecanum base.
 | `navigation.launch.py` | 6 | Simulation: `robot.launch.py`, localization (AMCL or slam_toolbox) and Nav2, with RViz on `rviz/navigation.rviz` |
 | `mission.launch.py` | 7, planned | Navigation plus docking and the mission executive |
 | `drive_test.launch.py` | hardware stage 5H | The real drive: `mecanum_controllers` on the ESP32 (`hardware:=esp32`), the safety gate watching `/joint_states`, RViz on `rviz/drive_test.rviz` (`rviz:=true`). For teleop and tuning; `docs/hardware_drive_test.md` |
+| `hardware.launch.py` | stage CH | The robot's base on the Jetson: the drive (`Esp32System`), both sensor boards (`mecanum_sensors`), the C1, the EKF (`ekf:=true`, `ekf_hardware.yaml`) and the safety gate. The container starts it at power-up; `jetson/README.md` |
+| `hardware_apps.launch.py` | stage CH | Beside the base: `mode:=mapping`, `navigation` (Nav2 with `nav2_hardware.yaml`), `washroom` (docking, sequence off by default), `booth` (the demo and its pages) or `none`, and `teleop:=ps5` with mapping or none only. `--show-args` lists the rest |
+| `joy_teleop.launch.py` | any | The PS5 pad on `/cmd_vel` (`config/ps5_teleop.yaml`), no deadman |
 | `teleop.launch.py` | any | `teleop_twist_keyboard` with the drive-test defaults (stamped, `base_footprint`, 0.1 m/s, 0.3 rad/s) in its own terminal window; `speed:=`, `turn:=`, `terminal:=` |
 
 ## `robot.launch.py`

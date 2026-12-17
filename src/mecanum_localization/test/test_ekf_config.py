@@ -108,3 +108,12 @@ def test_e3b_adds_the_lio_pose_as_a_differential():
     assert params['odom1_differential'] is True
     assert set(added('ekf_e3b.yaml')) == {
         'odom1', 'odom1_config', 'odom1_queue_size', 'odom1_differential'}
+
+
+def test_hardware_is_e1_without_the_gyro():
+    # ekf_hardware.yaml: the L2 is off the robot (hardware shortcut H1), so E1 minus imu0.
+    base = load('ekf.yaml')
+    params = load('ekf_hardware.yaml')
+    gyro = {k for k in base if k.startswith('imu0')}
+    assert gyro and not any(k.startswith('imu') for k in params)
+    assert params == {k: v for k, v in base.items() if k not in gyro}

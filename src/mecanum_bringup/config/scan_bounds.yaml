@@ -1,0 +1,11 @@
+# The C1 sits in a 200 deg slot in the front face (docs/plan.md, "Sensor roles"): keep +-100 deg
+# around +x of lidar_2d_link, so the body behind the slot never shows as an obstacle.
+# STAND-IN: the slot's real edges; check with hardware_check.py (no returns from the body).
+scan_to_scan_filter_chain:
+  ros__parameters:
+    filter1:
+      name: slot
+      type: laser_filters/LaserScanAngularBoundsFilter
+      params:
+        lower_angle: -1.745
+        upper_angle: 1.745

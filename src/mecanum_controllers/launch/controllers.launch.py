@@ -32,7 +32,9 @@ The drive controller's topics are remapped to the command and odometry contract:
                                            mock dry runs only, which have no sensors to watch)
     ~/odometry      -> /wheel/odometry    (nav_msgs/Odometry, from measured wheel states)
     ~/tf_odometry   -> /tf                (sim and mock: unused, enable_odom_tf is false and the
-                                           EKF owns the TF; esp32: odom -> base_footprint)
+                                           EKF owns the TF; esp32: odom -> base_footprint,
+                                           unless odom_tf:=false, when an EKF owns it:
+                                           config/controllers_hardware_ekf.yaml)
 """
 
 import os
@@ -90,6 +92,12 @@ def generate_launch_description():
     share = get_package_share_directory('mecanum_controllers')
     controllers = os.path.join(share, 'config', 'controllers.yaml')
     controllers_hardware = os.path.join(share, 'config', 'controllers_hardware.yaml')
+    # esp32 with odom_tf:=false: the EKF owns odom -> base_footprint, so a third file turns the
+    # controller's TF off. With odom_tf:=true the hardware overlay is loaded twice, harmlessly.
+    controllers_odom_tf = PythonExpression([
+        "'", controllers_hardware, "' if '", LaunchConfiguration('odom_tf'),
+        "'.lower() == 'true' else '",
+        os.path.join(share, 'config', 'controllers_hardware_ekf.yaml'), "'"])
     # Gazebo runs on the simulation clock; mock and esp32 hardware on the wall clock.
     use_sim_time = ParameterValue(
         PythonExpression(["'", LaunchConfiguration('hardware'), "' == 'sim'"]), value_type=bool)
@@ -121,6 +129,9 @@ def generate_launch_description():
         *[DeclareLaunchArgument(name, default_value='',
                                 description=f'esp32: {text}{ESP32_ARG_HELP}')
           for name, text in ESP32_ARGS.items()],
+        DeclareLaunchArgument('odom_tf', default_value='true',
+                              description='esp32: the drive controller publishes '
+                              'odom -> base_footprint. false when an EKF owns it'),
         DeclareLaunchArgument('reference_topic', default_value='/cmd_vel_safe',
                               description='The drive reference: the safety gate output, or '
                               '/cmd_vel to bypass the gate (mock dry runs only)'),
@@ -152,7 +163,7 @@ def generate_launch_description():
             package='controller_manager',
             executable='ros2_control_node',
             output='screen',
-            parameters=[controllers, controllers_hardware],
+            parameters=[controllers, controllers_hardware, controllers_odom_tf],
             remappings=[('~/robot_description', '/robot_description')],
             condition=is_esp32,
         ),

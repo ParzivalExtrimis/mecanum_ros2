@@ -27,21 +27,25 @@ cloud_thinner (the D435i cloud thinned to 5 cm for the voxel layer and the colli
 Not started, unlike upstream: route_server (it needs a route graph, and a node that fails to
 configure stops the whole lifecycle bringup) and docking_server (Phase 7).
 
-Arguments: use_sim_time, params_file, keepout (serve the keepout mask and enable the costmaps'
-keepout layers; config/nav2.yaml reads it), keepout_mask (the mask's map_server YAML, on the
-map's grid), mark_max_range (range_relay's cap, decision D6-a: default 0.4 m,
-0 = off), log_level.
+Arguments: use_sim_time, params_file, params_overlay (a YAML merged over params_file:
+mappings merge key by key, anything else replaces; config/nav2_hardware.yaml on the robot),
+keepout (serve the keepout mask and enable the costmaps' keepout layers; config/nav2.yaml reads
+it), keepout_mask (the mask's map_server YAML, on the map's grid), mark_max_range
+(range_relay's cap, decision D6-a: default 0.4 m, 0 = off), log_level.
 """
 
 import os
+import tempfile
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction
 from launch.conditions import IfCondition
+from launch.substitution import Substitution
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node, SetParameter
 from launch_ros.parameter_descriptions import ParameterFile
+import yaml
 
 # Lifecycle order: the keepout mask first, so the costmaps' keepout layers get it at once.
 KEEPOUT_NODES = ['keepout_mask_server']
@@ -49,10 +53,43 @@ NAV_NODES = ['controller_server', 'smoother_server', 'planner_server', 'behavior
              'velocity_smoother', 'collision_monitor', 'bt_navigator', 'waypoint_follower']
 
 
+def merge(base, overlay):
+    """Merge overlay into base: mappings key by key, any other value replaces."""
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+class MergedParams(Substitution):
+    """params_file, or a temporary copy of it with params_overlay merged in."""
+
+    def describe(self):
+        return 'MergedParams(params_file, params_overlay)'
+
+    def perform(self, context):
+        params_file = LaunchConfiguration('params_file').perform(context)
+        overlay = LaunchConfiguration('params_overlay').perform(context)
+        if not overlay:
+            return params_file
+        # A copy, not a second file: a node-named entry in params_file would win over a /**
+        # entry, and node-named entries in two files would need the order to be kept per node.
+        with open(params_file) as f:
+            config = yaml.safe_load(f)
+        with open(overlay) as f:
+            merge(config, yaml.safe_load(f) or {})
+        with tempfile.NamedTemporaryFile('w', prefix='nav2_', suffix='.yaml',
+                                         delete=False) as f:
+            yaml.safe_dump(config, f, sort_keys=False)
+        return f.name
+
+
 def generate_launch_description():
     share = get_package_share_directory('mecanum_navigation')
     # allow_substs: the params file uses $(find-pkg-share ...) for the lattice primitives.
-    params = ParameterFile(LaunchConfiguration('params_file'), allow_substs=True)
+    params = ParameterFile(MergedParams(), allow_substs=True)
     log_level = LaunchConfiguration('log_level')
     keepout = LaunchConfiguration('keepout')
     common = {'parameters': [params], 'output': 'screen',
@@ -104,6 +141,9 @@ def generate_launch_description():
         DeclareLaunchArgument('params_file',
                               default_value=os.path.join(share, 'config', 'nav2.yaml'),
                               description='Nav2 parameters'),
+        DeclareLaunchArgument('params_overlay', default_value='',
+                              description='YAML merged over params_file (empty: none); '
+                                          'config/nav2_hardware.yaml on the robot'),
         DeclareLaunchArgument('keepout', default_value='true',
                               description='Serve the keepout mask and use it in both costmaps'),
         DeclareLaunchArgument(

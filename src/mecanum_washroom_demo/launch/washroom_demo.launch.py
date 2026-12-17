@@ -21,19 +21,19 @@ The washroom Nav2 docking demo, in one launch.
 
 Starts mecanum_bringup/navigation.launch.py (Gazebo with washroom.sdf, the robot spawned on its
 station, the controllers, the EKF, the safety gate, AMCL on the washroom map, Nav2 and RViz),
-plus opennav_docking's docking_server with its own lifecycle manager and, with start:=true, the
-washroom_mission node, which runs the sequence once: station -> urinals 1..4 -> station.
+plus washroom_layer.launch.py on sim time: opennav_docking's docking_server with its own
+lifecycle manager and, with start:=true, the washroom_mission node, which runs the sequence
+once: station -> urinals 1..4 -> station. On the robot the same layer runs with
+mecanum_bringup hardware_apps.launch.py mode:=washroom.
 """
 
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
-from launch.conditions import IfCondition
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node, SetParameter
 
 # The robot starts docked at the station (config/docks.yaml).
 STATION = {'x': '0.821', 'y': '1.3', 'yaw': '3.14159265'}
@@ -46,7 +46,6 @@ def generate_launch_description():
                          'washroom.sdf')
     washroom_map = os.path.join(get_package_share_directory('mecanum_navigation'), 'maps',
                                 'washroom.yaml')
-    config = os.path.join(share, 'config')
 
     navigation = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(bringup, 'launch', 'navigation.launch.py')),
@@ -62,22 +61,10 @@ def generate_launch_description():
             'initial_yaw': STATION['yaw'],
         }.items())
 
-    docking = GroupAction(scoped=True, actions=[
-        SetParameter('use_sim_time', True),
-        Node(package='opennav_docking', executable='opennav_docking', name='docking_server',
-             output='screen',
-             parameters=[os.path.join(config, 'docking.yaml'),
-                         {'dock_database': os.path.join(config, 'docks.yaml')}],
-             remappings=[('cmd_vel', 'cmd_vel_nav')]),
-        Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
-             name='lifecycle_manager_docking', output='screen',
-             parameters=[{'autostart': True, 'node_names': ['docking_server']}]),
-    ])
-
-    mission = Node(package='mecanum_washroom_demo', executable='washroom_mission',
-                   name='washroom_mission', output='screen',
-                   parameters=[os.path.join(config, 'sequence.yaml'), {'use_sim_time': True}],
-                   condition=IfCondition(LaunchConfiguration('start')))
+    washroom = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'washroom_layer.launch.py')),
+        launch_arguments={'use_sim_time': 'true',
+                          'start': LaunchConfiguration('start')}.items())
 
     return LaunchDescription([
         DeclareLaunchArgument('gui', default_value='true', description='Start the Gazebo GUI'),
@@ -85,6 +72,5 @@ def generate_launch_description():
         DeclareLaunchArgument('start', default_value='true',
                               description='Run the sequence (station, urinals 1-4, station)'),
         navigation,
-        docking,
-        mission,
+        washroom,
     ])
