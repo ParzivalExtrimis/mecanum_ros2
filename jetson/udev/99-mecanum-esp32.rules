@@ -1,0 +1,34 @@
+# The robot's three ESP32 boards get stable names, whatever USB port and order they come in:
+#   /dev/mecanum_drive   drive board (CH340)
+#   /dev/mecanum_front   front sensor board (CP2102N)
+#   /dev/mecanum_rear    rear sensor board (CH340)
+#   /dev/mecanum_lidar_2d  RPLIDAR C1 (CP2102N, by its serial number)
+#   /dev/mecanum_l2      Unitree L2 over USB (the only ttyACM device on the robot)
+# The drive and rear boards' CH340 bridges have no serial number, so the board is asked who it
+# is (mecanum_esp32_id.py, its firmware's HELLO). Only on "add": asking can reset the board,
+# so it never happens while ROS has the port open. The answer is kept in the udev database
+# (MECANUM_BOARD), so the symlink survives later "change" events.
+# Install: see README.md in this folder.
+
+ACTION=="add", SUBSYSTEM=="tty", KERNEL=="ttyUSB*", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", \
+  ENV{ID_MM_DEVICE_IGNORE}="1", PROGRAM="/usr/local/lib/mecanum/mecanum_esp32_id.py %k", \
+  ENV{MECANUM_BOARD}="%c"
+ACTION=="add", SUBSYSTEM=="tty", KERNEL=="ttyUSB*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", \
+  ENV{ID_SERIAL_SHORT}!="50144db5dd31f1119787935f30d20014", \
+  ENV{ID_MM_DEVICE_IGNORE}="1", PROGRAM="/usr/local/lib/mecanum/mecanum_esp32_id.py %k", \
+  ENV{MECANUM_BOARD}="%c"
+
+# The RPLIDAR C1's adapter is also a CP2102N (10c4:ea60, confirmed 2026-11-16). It is named by
+# its serial number and never asked (it would not answer a HELLO anyway). A replacement C1 gets
+# no name until its serial is put here: udevadm info -q property -n /dev/ttyUSBx | grep SERIAL_SHORT
+ACTION=="add", SUBSYSTEM=="tty", KERNEL=="ttyUSB*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", \
+  ENV{ID_SERIAL_SHORT}=="50144db5dd31f1119787935f30d20014", ENV{ID_MM_DEVICE_IGNORE}="1", \
+  ENV{MECANUM_BOARD}="lidar_2d"
+
+# The Unitree L2 over USB enumerates as a CDC-ACM port (ttyACM*). Its by-id name is unique;
+# pin it here once read: ENV{ID_SERIAL_SHORT}=="<L2 serial>".
+ACTION=="add", SUBSYSTEM=="tty", KERNEL=="ttyACM*", ENV{ID_MM_DEVICE_IGNORE}="1", \
+  ENV{MECANUM_BOARD}="l2"
+
+SUBSYSTEM=="tty", ENV{MECANUM_BOARD}=="drive|front|rear|lidar_2d|l2", \
+  SYMLINK+="mecanum_$env{MECANUM_BOARD}", MODE="0666"
