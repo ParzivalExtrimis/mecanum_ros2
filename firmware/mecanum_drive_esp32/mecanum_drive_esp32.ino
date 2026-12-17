@@ -15,7 +15,8 @@
 // mecanum_drive_esp32: the drive firmware of the mecanum base.
 //
 // An ESP32-DevKitC (WROOM-32E) between the host (ros2_control plugin mecanum_hardware/Esp32System,
-// over USB serial) and four Leadshine CS-D808 closed-loop stepper drivers (pulse and direction).
+// over USB serial, or over WiFi with DRIVE_LINK_WIFI) and four Leadshine CS-D808 closed-loop
+// stepper drivers (pulse and direction).
 // It reads each motor's encoder through the encoder tap (decision 0006) on the ESP32 pulse
 // counter units, counts the step pulses it emits, and stops all wheels when the two disagree
 // (the following error).
@@ -28,13 +29,14 @@
 // file for the steps.
 //
 // Sections:
-//   1. CONFIG            pins and defaults: the only part to edit
+//   1. CONFIG            pins, defaults, the link: the only part to edit
 //   2. Pure logic        no Arduino types: CRC, COBS, conversions, following error, ramps
-//   3. Protocol          message layouts, frame reader, senders
+//   3. Protocol          message layouts, senders
 //   4. Encoders          pulse counter units, x4 decoding, 64-bit counts
 //   5. Step generation   FastAccelStepper (RMT) or the built-in timer generator
-//   6. Drive state       configuration, watchdog, fault latch
-//   7. setup() / loop()
+//   6. Drive state       configuration, watchdog, fault latch, frame readers
+//   7. Links             USB serial and one TCP client over WiFi; which one owns the drive
+//   8. setup() / loop()
 
 #include <Arduino.h>
 #include <math.h>
@@ -51,7 +53,7 @@
 
 // Firmware version, reported in HELLO.
 #define FW_MAJOR 0
-#define FW_MINOR 1
+#define FW_MINOR 2
 // Must equal PROTOCOL_VERSION in the host plugin. Change only with the protocol table.
 #define PROTOCOL_VERSION 1
 
@@ -78,8 +80,28 @@ static const uint8_t PIN_ENC_B[4] = {35, 32, 25, 27};
 #define DEFAULT_PULSES_PER_REV 1600   // CS-D808 DIP setting: measured in stage T2
 #define DEFAULT_COUNTS_PER_REV 4000   // 1000-line encoder, x4 decoding, direct drive
 
-// The serial link to the host (the DevKitC's USB-UART bridge on UART0).
+// The links to the host. The USB serial port (the DevKitC's USB-UART bridge on UART0) always
+// carries the protocol at SERIAL_BAUD. With DRIVE_LINK_WIFI 1 the board also joins the network
+// in secrets.h (copy secrets.h.example; it is not in git) and serves the protocol to one TCP
+// client on DRIVE_TCP_PORT (host: port:=tcp://<IP>:DRIVE_TCP_PORT). Either link can drive, one at
+// a time: the first host to send a valid frame owns the drive; the other link is ignored until
+// that host disconnects (TCP) or has sent nothing for CLIENT_STALE_MS. A change of owner, a TCP
+// close or WiFi lost while WiFi owns the drive disables motion at once.
+// Log lines (the IP address, WiFi and host events) go out on USB, between 0x00 bytes so a USB
+// host reads each as one bad frame, and never while a USB host owns the drive. Read them with a
+// serial monitor at SERIAL_BAUD.
+#ifndef DRIVE_LINK_WIFI
+#define DRIVE_LINK_WIFI 1
+#endif
 #define SERIAL_BAUD 921600
+#define DRIVE_TCP_PORT 3333
+#define DRIVE_HOSTNAME "mecanum-drive"
+// A host that has sent nothing this long has lost the drive: the other link, or a new TCP
+// client, may take it (a host that vanished without closing).
+#define CLIENT_STALE_MS 2000
+// Frames waiting for the socket; a frame that does not fit is dropped whole (the host sees a
+// seq gap), so the loop never blocks on the network.
+#define TCP_TX_BUFFER 2048
 // STATE period: 100 Hz.
 #define STATE_PERIOD_US 10000
 // Direction setup before the first pulse after a direction change. The CS-D808 needs at least
@@ -101,6 +123,17 @@ static const uint8_t PIN_ENC_B[4] = {35, 32, 25, 27};
 
 #if STEP_DRIVER_FASTACCEL
 #include <FastAccelStepper.h>
+#endif
+
+#if DRIVE_LINK_WIFI
+#include <ESPmDNS.h>
+#include <WiFi.h>
+#include "lwip/sockets.h"
+#if __has_include("secrets.h")
+#include "secrets.h"  // WIFI_SSID, WIFI_PASSWORD
+#else
+#error "DRIVE_LINK_WIFI needs secrets.h beside the sketch: copy secrets.h.example and fill it in"
+#endif
 #endif
 
 // =================================================================================================
@@ -248,6 +281,24 @@ bool validMotorOrder(const uint8_t * order)
 // 3. Protocol (docs/hardware_drive_test.md, "Protocol"). Little-endian, packed.
 // =================================================================================================
 
+// The host links (section 7). Declared here, ahead of the functions that use them (the Arduino
+// builder puts its generated prototypes before the first function).
+enum Link : uint8_t { LINK_NONE, LINK_USB, LINK_TCP };
+
+// Frame readers, one per link: bytes up to 0x00 make one frame.
+struct FrameReader
+{
+  uint8_t buf[96];
+  size_t len = 0;
+  bool overflow = false;
+  void reset()
+  {
+    len = 0;
+    overflow = false;
+  }
+};
+
+
 enum MsgType : uint8_t
 {
   MSG_HELLO = 0x01,
@@ -335,6 +386,9 @@ static_assert(sizeof(StateBody) == 97, "STATE layout");
 
 static uint16_t g_crc_errors = 0;
 
+// The link (section 7): queue or write one whole frame, or refuse it without blocking.
+static bool linkWrite(const uint8_t * data, size_t len);
+
 static void sendFrame(uint8_t type, const void * body, size_t len)
 {
   uint8_t payload[1 + sizeof(StateBody) + 2];
@@ -346,10 +400,8 @@ static void sendFrame(uint8_t type, const void * body, size_t len)
   uint8_t frame[sizeof(payload) + 4];
   const size_t n = logic::cobsEncode(payload, len + 3, frame);
   frame[n] = 0x00;
-  // Never block the loop: drop the frame if the TX buffer is full (the host sees a seq gap).
-  if (Serial.availableForWrite() >= static_cast<int>(n + 1)) {
-    Serial.write(frame, n + 1);
-  }
+  // Never block the loop: drop the frame if the link has no room (the host sees a seq gap).
+  linkWrite(frame, n + 1);
 }
 
 static void sendHello()
@@ -756,7 +808,10 @@ static void handleCmd(const CmdBody & c)
   g_overspeed = clamped;
 }
 
-static void handleFrame(const uint8_t * frame, size_t len)
+// The links (section 7): may a valid frame from `link` act (it owns, or takes, the drive)?
+static bool claimLink(Link link);
+
+static void handleFrame(const uint8_t * frame, size_t len, Link link)
 {
   uint8_t payload[64];
   if (len > sizeof(payload)) {
@@ -772,6 +827,9 @@ static void handleFrame(const uint8_t * frame, size_t len)
   if (logic::crc16(payload, n - 2) != crc) {
     ++g_crc_errors;
     return;
+  }
+  if (!claimLink(link)) {
+    return;  // the other link's host owns the drive
   }
   const uint8_t type = payload[0];
   const uint8_t * body = payload + 1;
@@ -791,31 +849,22 @@ static void handleFrame(const uint8_t * frame, size_t len)
   }
 }
 
-// Serial frame reader: bytes up to 0x00 make one frame.
-static uint8_t g_rx[96];
-static size_t g_rx_len = 0;
-static bool g_rx_overflow = false;
+static FrameReader g_usb_rx;
+static FrameReader g_tcp_rx;
 
-static void readSerial()
+static void readByte(FrameReader & r, uint8_t c, Link link)
 {
-  while (Serial.available() > 0) {
-    const int c = Serial.read();
-    if (c < 0) {
-      break;
+  if (c == 0) {
+    if (!r.overflow && r.len > 0) {
+      handleFrame(r.buf, r.len, link);
+    } else if (r.overflow) {
+      ++g_crc_errors;
     }
-    if (c == 0) {
-      if (!g_rx_overflow && g_rx_len > 0) {
-        handleFrame(g_rx, g_rx_len);
-      } else if (g_rx_overflow) {
-        ++g_crc_errors;
-      }
-      g_rx_len = 0;
-      g_rx_overflow = false;
-    } else if (g_rx_len < sizeof(g_rx)) {
-      g_rx[g_rx_len++] = static_cast<uint8_t>(c);
-    } else {
-      g_rx_overflow = true;
-    }
+    r.reset();
+  } else if (r.len < sizeof(r.buf)) {
+    r.buf[r.len++] = c;
+  } else {
+    r.overflow = true;
   }
 }
 
@@ -900,15 +949,298 @@ static void sendState()
 }
 
 // =================================================================================================
-// 7. setup() / loop()
+// 7. Links: USB serial and (DRIVE_LINK_WIFI) one TCP client; one of them owns the drive
 // =================================================================================================
 
-void setup()
+static Link g_owner = LINK_NONE;
+static uint32_t g_owner_rx_ms = 0;  // the owner's last valid frame
+
+static const char * linkName(Link link)
+{
+  return link == LINK_USB ? "USB" : (link == LINK_TCP ? "WiFi" : "none");
+}
+
+// A readable line on USB, between 0x00 bytes; dropped while a USB host owns the drive or the
+// USB transmit buffer is short of room.
+static void logLine(const char * fmt, ...)
+{
+  if (g_owner == LINK_USB) {
+    return;
+  }
+  char line[160];
+  va_list args;
+  va_start(args, fmt);
+  int n = vsnprintf(line, sizeof(line) - 2, fmt, args);
+  va_end(args);
+  if (n < 0) {
+    return;
+  }
+  n = min(n, static_cast<int>(sizeof(line)) - 3);
+  line[n++] = '\r';
+  line[n++] = '\n';
+  if (Serial.availableForWrite() >= n + 2) {
+    Serial.write(static_cast<uint8_t>(0));
+    Serial.write(reinterpret_cast<const uint8_t *>(line), n);
+    Serial.write(static_cast<uint8_t>(0));
+  }
+}
+
+static void releaseOwner(const char * why)
+{
+  if (g_owner != LINK_NONE) {
+    const Link old = g_owner;
+    g_owner = LINK_NONE;
+    g_enabled = false;  // every wheel ramps to zero now, not after the watchdog
+    logLine("drive: %s host released the drive: %s", linkName(old), why);
+  }
+}
+
+static bool ownerStale()
+{
+  return static_cast<uint32_t>(millis() - g_owner_rx_ms) >= CLIENT_STALE_MS;
+}
+
+static bool claimLink(Link link)
+{
+  if (g_owner == link) {
+    g_owner_rx_ms = millis();
+    return true;
+  }
+  if (g_owner != LINK_NONE && !ownerStale()) {
+    static uint32_t last_note_ms = 0;
+    if (static_cast<uint32_t>(millis() - last_note_ms) > 1000) {
+      last_note_ms = millis();
+      logLine("drive: ignoring the %s host: the %s host owns the drive", linkName(link),
+        linkName(g_owner));
+    }
+    return false;
+  }
+  if (g_owner != LINK_NONE) {
+    releaseOwner("silent, another host took over");
+  }
+  g_owner = link;
+  g_owner_rx_ms = millis();
+  g_enabled = false;
+  logLine("drive: the %s host owns the drive", linkName(link));
+  return true;
+}
+
+static bool usbWrite(const uint8_t * data, size_t len)
+{
+  if (Serial.availableForWrite() < static_cast<int>(len)) {
+    return false;
+  }
+  Serial.write(data, len);
+  return true;
+}
+
+static void readUsb()
+{
+  uint8_t chunk[128];
+  int waiting = 0;
+  while ((waiting = Serial.available()) > 0) {
+    const size_t n = Serial.read(chunk, min(sizeof(chunk), static_cast<size_t>(waiting)));
+    for (size_t i = 0; i < n; ++i) {
+      readByte(g_usb_rx, chunk[i], LINK_USB);
+    }
+    if (n == 0) {
+      break;
+    }
+  }
+}
+
+#if DRIVE_LINK_WIFI
+
+static NetworkServer g_server(DRIVE_TCP_PORT);
+static NetworkClient g_client;
+static bool g_client_on = false;
+static uint32_t g_client_rx_ms = 0;
+static uint8_t g_tx[TCP_TX_BUFFER];
+static size_t g_tx_len = 0;
+static bool g_wifi_up = false;
+static bool g_server_on = false;
+static bool g_mdns_on = false;
+
+static void dropClient(const char * why)
+{
+  if (g_client_on) {
+    logLine("drive: WiFi host dropped: %s", why);
+    g_client.stop();
+  }
+  g_client_on = false;
+  g_tx_len = 0;
+  g_tcp_rx.reset();
+  if (g_owner == LINK_TCP) {
+    releaseOwner(why);
+  }
+}
+
+static bool tcpWrite(const uint8_t * data, size_t len)
+{
+  if (!g_client_on || g_tx_len + len > sizeof(g_tx)) {
+    return false;
+  }
+  memcpy(g_tx + g_tx_len, data, len);
+  g_tx_len += len;
+  return true;
+}
+
+static void flushTcp()
+{
+  if (!g_client_on || g_tx_len == 0) {
+    return;
+  }
+  const int sent = send(g_client.fd(), g_tx, g_tx_len, MSG_DONTWAIT);
+  if (sent > 0) {
+    memmove(g_tx, g_tx + sent, g_tx_len - sent);
+    g_tx_len -= sent;
+  } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+    dropClient("send failed");
+  }
+}
+
+static void readTcp()
+{
+  if (!g_client_on) {
+    return;
+  }
+  uint8_t chunk[128];
+  for (;;) {
+    const int n = recv(g_client.fd(), chunk, sizeof(chunk), MSG_DONTWAIT);
+    if (n > 0) {
+      g_client_rx_ms = millis();
+      for (int i = 0; i < n; ++i) {
+        readByte(g_tcp_rx, chunk[i], LINK_TCP);
+      }
+      continue;
+    }
+    if (n == 0) {
+      dropClient("closed by the host");
+    } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+      dropClient("receive failed");
+    }
+    return;
+  }
+}
+
+static void acceptClient()
+{
+  NetworkClient incoming = g_server.accept();
+  if (!incoming) {
+    return;
+  }
+  if (g_client_on && static_cast<uint32_t>(millis() - g_client_rx_ms) < CLIENT_STALE_MS) {
+    logLine("drive: refused %s: a WiFi host is connected", incoming.remoteIP().toString().c_str());
+    incoming.stop();
+    return;
+  }
+  if (g_client_on) {
+    dropClient("replaced by a new WiFi host");
+  }
+  g_client = incoming;
+  g_client.setNoDelay(true);
+  const int fd = g_client.fd();
+  int on = 1;
+  int idle_s = 2;
+  int interval_s = 1;
+  int count = 3;
+  setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle_s, sizeof(idle_s));
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval_s, sizeof(interval_s));
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
+  g_client_on = true;
+  g_client_rx_ms = millis();
+  g_tx_len = 0;
+  g_tcp_rx.reset();
+  logLine("drive: WiFi host %s connected", g_client.remoteIP().toString().c_str());
+}
+
+static void wifiBegin()
+{
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname(DRIVE_HOSTNAME);
+  WiFi.setSleep(false);  // power save adds 100+ ms to the link
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+}
+
+static void wifiPoll()
+{
+  const bool up = WiFi.status() == WL_CONNECTED;
+  if (up != g_wifi_up) {
+    g_wifi_up = up;
+    if (up) {
+      logLine("drive: WiFi up, %s, RSSI %d dBm: host port tcp://%s:%d",
+        WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.localIP().toString().c_str(),
+        DRIVE_TCP_PORT);
+      if (!g_server_on) {
+        g_server.begin();
+        g_server.setNoDelay(true);
+        g_server_on = true;
+      }
+      if (!g_mdns_on && MDNS.begin(DRIVE_HOSTNAME)) {
+        MDNS.addService("mecanum-drive", "tcp", DRIVE_TCP_PORT);
+        g_mdns_on = true;
+      }
+    } else {
+      logLine("drive: WiFi lost, reconnecting");
+      dropClient("WiFi lost");
+    }
+  }
+  if (g_server_on && g_server.hasClient()) {
+    acceptClient();
+  }
+  flushTcp();
+}
+
+#endif  // DRIVE_LINK_WIFI
+
+// One whole frame to the owner (USB when no host owns the drive), or refused without blocking.
+static bool linkWrite(const uint8_t * data, size_t len)
+{
+#if DRIVE_LINK_WIFI
+  if (g_owner == LINK_TCP) {
+    return tcpWrite(data, len);
+  }
+#endif
+  return usbWrite(data, len);
+}
+
+static void linkBegin()
 {
   Serial.setRxBufferSize(1024);
   Serial.setTxBufferSize(1024);
   Serial.begin(SERIAL_BAUD);
+#if DRIVE_LINK_WIFI
+  wifiBegin();
+#endif
+}
 
+static void linkPoll()
+{
+#if DRIVE_LINK_WIFI
+  wifiPoll();
+#endif
+  // A USB host has no close: silence ends its ownership (the watchdog has stopped it already).
+  if (g_owner == LINK_USB && ownerStale()) {
+    releaseOwner("silent");
+  }
+}
+
+static void readLink()
+{
+  readUsb();
+#if DRIVE_LINK_WIFI
+  readTcp();
+#endif
+}
+
+// =================================================================================================
+// 8. setup() / loop()
+// =================================================================================================
+
+void setup()
+{
   // Steps first, so the PUL pins are driven low before anything else.
   g_step_ok = stepInit();
   for (int m = 0; m < 4; ++m) {
@@ -919,20 +1251,26 @@ void setup()
   if (!g_step_ok || !g_enc_ok) {
     g_latched |= FAULT_STEP_DRIVER | FAULT_LATCHED;
   }
+  linkBegin();
   delay(100);
+  logLine("drive: firmware %d.%d, protocol %d, links: USB%s", FW_MAJOR, FW_MINOR, PROTOCOL_VERSION,
+    DRIVE_LINK_WIFI ? " and WiFi" : " only");
   sendHello();
   g_last_state_us = micros();
 }
 
 void loop()
 {
-  readSerial();
+  linkPoll();
+  readLink();
   encoderPoll();
   stepPoll();
   updateDrive();
   const uint32_t now = micros();
   if (static_cast<uint32_t>(now - g_last_state_us) >= STATE_PERIOD_US) {
     g_last_state_us = now;
-    sendState();
+    if (g_owner != LINK_NONE) {
+      sendState();
+    }
   }
 }

@@ -196,9 +196,10 @@ hardware_interface::CallbackReturn Esp32System::on_init(
 
   RCLCPP_INFO(
     kLogger, "ESP32 drive on %s at %d baud: %u counts and %u pulses per wheel revolution, "
-    "following error limit %.3f rad (%d counts)", port_.c_str(), baud_,
-    config_.counts_per_rev, config_.pulses_per_rev, following_error_limit_rad_,
-    config_.following_error_limit);
+    "following error limit %.3f rad (%d counts), watchdog %u ms, stale report after %.0f ms",
+    port_.c_str(), baud_, config_.counts_per_rev, config_.pulses_per_rev,
+    following_error_limit_rad_, config_.following_error_limit, config_.watchdog_ms,
+    state_timeout_s_ * 1000.0);
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
@@ -268,7 +269,8 @@ hardware_interface::CallbackReturn Esp32System::on_configure(const rclcpp_lifecy
   if (!answered) {
     RCLCPP_ERROR(
       kLogger, "No HELLO from the ESP32 on %s within %.1f s. Is the drive sketch uploaded, "
-      "the serial monitor closed, and the port right?", port_.c_str(), connect_timeout_s_);
+      "the serial monitor closed, the port right, and no host on the board's other link (USB or "
+      "WiFi)?", port_.c_str(), connect_timeout_s_);
     stop_reader();
     return hardware_interface::CallbackReturn::ERROR;
   }

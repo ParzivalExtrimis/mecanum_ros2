@@ -9,3 +9,6 @@ log/
 # python
 __pycache__/
 *.pyc
+
+# WiFi credentials of the ESP32 sketches (copy secrets.h.example)
+firmware/*/secrets.h

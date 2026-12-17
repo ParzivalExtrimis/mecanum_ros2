@@ -61,6 +61,7 @@ ESP32_ARGS = {
     'accel_backstop': 'The ESP32 ramp at each wheel, starts and stops (rad/s^2)',
     'max_wheel_speed': 'The ESP32 clamps wheel commands to this (rad/s)',
     'following_error_limit': 'Pulses vs counts difference that stops all (wheel rad)',
+    'state_timeout_ms': 'The host stops the drive when the newest ESP32 report is older (ms)',
 }
 ESP32_ARG_HELP = ' (empty: the default of urdf/mecanum_esp32.urdf.xacro)'
 

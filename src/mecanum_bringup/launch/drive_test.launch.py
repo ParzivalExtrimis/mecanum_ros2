@@ -24,6 +24,11 @@ Stage 5H of docs/hardware_transition.md; the procedure is docs/hardware_drive_te
     fitted for this stage): when the drive stops reporting, motion is blocked;
   - RViz (rviz:=true), fixed frame odom, with the wheel odometry.
 
+safety:=false runs it raw: no safety gate, and the drive controller takes /cmd_vel directly.
+Nothing then blocks motion when the drive stops reporting; what remains is on the drive itself
+(the ESP32 watchdog, speed clamp, acceleration backstop and following-error limit, and the
+plugin's stale-report stop). For bench and blocks work.
+
 Every argument of controllers.launch.py's esp32 set passes through (port, pulses_per_rev,
 counts_per_wheel_rev, motor_for_wheel, dir_invert, enc_invert, watchdog_ms, accel_backstop,
 max_wheel_speed, following_error_limit); left out, each takes its default from
@@ -40,7 +45,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -65,13 +70,19 @@ def generate_launch_description():
         *[DeclareLaunchArgument(name, default_value='', description=text + arg_help)
           for name, text in args.items()],
         DeclareLaunchArgument('rviz', default_value='false', description='Start RViz'),
+        DeclareLaunchArgument(
+            'safety', default_value='true',
+            description='Start the safety gate (/cmd_vel -> /cmd_vel_safe); false: raw, the drive '
+            'controller takes /cmd_vel directly'),
 
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(controllers_share, 'launch', 'controllers.launch.py')),
             launch_arguments={
                 'hardware': 'esp32',
-                'reference_topic': '/cmd_vel_safe',
+                'reference_topic': PythonExpression([
+                    "'/cmd_vel_safe' if '", LaunchConfiguration('safety'),
+                    "'.lower() in ('true', '1') else '/cmd_vel'"]),
                 **{name: LaunchConfiguration(name) for name in args},
             }.items()),
 
@@ -82,7 +93,8 @@ def generate_launch_description():
                 'watch_joint_states': 'true',
                 **{f'watch_{name}': 'false' for name in watched},
                 'watchdog_clock': 'steady',
-            }.items()),
+            }.items(),
+            condition=IfCondition(LaunchConfiguration('safety'))),
 
         Node(
             package='rviz2',

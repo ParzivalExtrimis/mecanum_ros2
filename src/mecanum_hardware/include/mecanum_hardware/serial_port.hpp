@@ -22,7 +22,8 @@
 namespace mecanum_hardware
 {
 
-/// A raw POSIX serial port (8N1, no flow control), for the drive ESP32's USB-UART bridge.
+/// The byte link to the drive ESP32: a raw POSIX serial port (8N1, no flow control) on its
+/// USB-UART bridge, or a TCP connection to its WiFi build (`tcp://host:port`).
 class SerialPort
 {
 public:
@@ -31,8 +32,10 @@ public:
   SerialPort(const SerialPort &) = delete;
   SerialPort & operator=(const SerialPort &) = delete;
 
-  /// Opens `device` at `baud` (one of the standard rates up to 4000000). Returns false and sets
-  /// error() on failure.
+  /// Opens `device` at `baud` (one of the standard rates up to 4000000). A `device` of the form
+  /// `tcp://host:port` connects to that TCP server instead (`baud` unused; the host may be an
+  /// IP address or a name, mDNS included), with Nagle off and keepalive on. Returns false and
+  /// sets error() on failure.
   bool open(const std::string & device, int baud);
   void close();
   bool is_open() const {return fd_ >= 0;}
@@ -45,8 +48,14 @@ public:
 
   const std::string & error() const {return error_;}
 
+  /// True when the open link is a TCP socket.
+  bool is_socket() const {return socket_;}
+
 private:
+  bool open_tcp(const std::string & host, const std::string & port);
+
   int fd_{-1};
+  bool socket_{false};
   std::string error_;
 };
 

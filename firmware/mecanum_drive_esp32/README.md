@@ -12,6 +12,42 @@ is specified in [`docs/hardware_drive_test.md`](../../docs/hardware_drive_test.m
 **This sketch is not compiled or uploaded by the stack's tooling: the owner does both.** The
 steps below are everything the owner has to act on.
 
+## 0. The links: USB and WiFi, one host at a time
+
+Firmware 0.2 serves the protocol on **both** links at once, so the same upload can be driven
+over the cable or over WiFi:
+
+| Link | Host `port:=` | Timeouts to pass |
+|---|---|---|
+| USB serial, 921600 | `/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0` (the xacro default) | none: the defaults, watchdog 200 ms, stale limit 100 ms |
+| WiFi, TCP port 3333 | `tcp://<IP>:3333` (192.168.1.11 on 2026-12-14) | `watchdog_ms:=500 state_timeout_ms:=300` (owner, 2026-12-14) |
+
+1. **Credentials:** copy `secrets.h.example` to `secrets.h` beside the sketch and fill in the
+   SSID and password. `secrets.h` is in `.gitignore`: never commit it. Without it the build
+   stops with an error. `DRIVE_LINK_WIFI 0` (or `--build-property
+   "compiler.cpp.extra_flags=-DDRIVE_LINK_WIFI=0"`) builds the USB-only version, which needs
+   no secrets.
+2. **Find the board's IP:** open the serial monitor at **921600** and press EN. Among the
+   boot text it prints `drive: WiFi up, <IP>, RSSI ... dBm: host port tcp://<IP>:3333`.
+   `mecanum-drive.local` is advertised, but did not resolve on the dev laptop: use the IP.
+3. **One host owns the drive.** The first host to send a valid frame owns it. The other link
+   is ignored until that host closes its TCP connection or has sent nothing for 2 s: its host
+   gets no HELLO and the plugin reports "No HELLO from the ESP32". To switch links, stop the
+   first launch, then start the other.
+4. **What stops the wheels:**
+   - a WiFi host closing its connection, or WiFi dropping while it owns the drive, disables
+     motion at once;
+   - a host that goes silent is caught by the watchdog, and after 2 s loses the drive.
+5. **Anyone on the same network can connect while no host owns the drive,** and could drive
+   the robot. Use WiFi on a trusted network only, for tests.
+6. **Opening or closing the serial monitor resets the board** (the USB bridge's DTR/RTS lines
+   drive EN). A reset drops any host: the wheels stop and the launch must be restarted. Open
+   the monitor before launching ROS, or not at all while driving.
+7. **On the laptop, turn WiFi power save off** before driving over WiFi: with it on, reports
+   arrived up to 742 ms late; with it off, 99 ms at worst over 2 minutes.
+   `sudo iwconfig wlp3s0 power off` (until the next reconnect), or for good:
+   `nmcli con mod <network> 802-11-wireless.powersave 2`, then reconnect.
+
 ## 1. Install
 
 1. **Board package:** Arduino-ESP32 core **3.x** (ESP-IDF 5). It was written against 3.3.12, the
@@ -57,10 +93,11 @@ for them here.
 
 ## 4. After the upload: what to see
 
-1. Close the Arduino serial monitor before starting ROS: only one program can hold the port.
+1. Close the Arduino serial monitor before starting ROS on USB, because only one program can
+   hold the port. Over WiFi it may stay open, to read the log lines.
 2. With the serial monitor at **921600** baud, the board prints the boot ROM text at reset (at
-   115200, so it shows as garbage), then binary frames: unreadable characters about 100 times a
-   second. That is normal: it is the STATE stream. No readable text follows.
+   115200, so it shows as garbage), then the `drive:` log lines (section 0). While a host owns
+   the drive, binary STATE frames follow about 100 times a second; that is normal.
 3. **The PUL pins stay quiet** after boot, and until the host has sent a valid CONFIG and a CMD
    with motion enabled. With the drivers powered, the motors hold torque but do not turn. The
    drivers' ENA is not wired, so they are enabled whenever they have power.

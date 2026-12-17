@@ -88,6 +88,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_wheel_encoder wheel_encoder)
   ament_add_gtest(test_drive_protocol test/test_drive_protocol.cpp)
   target_link_libraries(test_drive_protocol drive_link)
+  ament_add_gtest(test_serial_port test/test_serial_port.cpp)
+  target_link_libraries(test_serial_port drive_link)
 endif()
 
 ament_package()

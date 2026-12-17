@@ -46,7 +46,8 @@
                        esp32_watchdog_ms:=200
                        esp32_accel_backstop:=2.5
                        esp32_max_wheel_speed:=3.5
-                       esp32_following_error_limit:=0.5">
+                       esp32_following_error_limit:=0.5
+                       esp32_state_timeout_ms:=100">
     <ros2_control name="${prefix}mecanum_base" type="system">
       <hardware>
         <xacro:if value="${hardware == 'mock'}">
@@ -87,7 +88,8 @@
           <param name="max_wheel_speed">${esp32_max_wheel_speed}</param>
           <!-- STAND-IN: rad at the wheel; set in stage T2 from normal running -->
           <param name="following_error_limit">${esp32_following_error_limit}</param>
-          <param name="state_timeout_ms">100</param>
+          <!-- The host stops when the newest STATE is older than this (ms); raise it over WiFi -->
+          <param name="state_timeout_ms">${esp32_state_timeout_ms}</param>
           <param name="connect_timeout_s">3.0</param>
         </xacro:if>
       </hardware>

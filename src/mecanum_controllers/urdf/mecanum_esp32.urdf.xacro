@@ -20,6 +20,9 @@
   <xacro:arg name="max_wheel_speed" default="3.5" />
   <xacro:arg name="following_error_limit" default="0.5" /> <!-- verified empirical value ( measured
   average is much lower thus set to default ) -->
+  <!-- The host's stale-report limit (ms). USB: 100. WiFi (port:=tcp://...): 300, with
+       watchdog_ms:=500 (owner, 2026-12-14) -->
+  <xacro:arg name="state_timeout_ms" default="100" />
 
   <xacro:include filename="$(find mecanum_description)/urdf/mecanum.urdf.xacro" />
   <xacro:include filename="$(find mecanum_controllers)/urdf/mecanum.ros2_control.xacro" />
@@ -34,6 +37,7 @@
     esp32_watchdog_ms="$(arg watchdog_ms)"
     esp32_accel_backstop="$(arg accel_backstop)"
     esp32_max_wheel_speed="$(arg max_wheel_speed)"
-    esp32_following_error_limit="$(arg following_error_limit)" />
+    esp32_following_error_limit="$(arg following_error_limit)"
+    esp32_state_timeout_ms="$(arg state_timeout_ms)" />
 
 </robot>

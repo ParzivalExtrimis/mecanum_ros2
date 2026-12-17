@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """
-A fake drive ESP32 on a pseudo-terminal, for tests and rehearsals without the board.
+A fake drive ESP32 on a pseudo-terminal or a TCP port, for tests and rehearsals without the board.
 
 It speaks the drive protocol (docs/hardware_drive_test.md, "Protocol") with the behaviour of
 firmware/mecanum_drive_esp32: HELLO at start and on request, CONFIG checked and accepted only
@@ -24,6 +24,12 @@ inverts are checked, then ignored, as for perfect wiring).
 
     python3 fake_esp32.py --link /tmp/fake_esp32
     ros2 launch mecanum_bringup drive_test.launch.py port:=/tmp/fake_esp32
+
+--tcp PORT serves the WiFi build's link instead (firmware DRIVE_LINK_WIFI): one client at a
+time on 127.0.0.1:PORT; a client that disconnects disables motion at once, as the firmware.
+
+    python3 fake_esp32.py --tcp 3333
+    ros2 launch mecanum_bringup drive_test.launch.py port:=tcp://127.0.0.1:3333
 
 Signals, to test the stop paths:
     SIGUSR1  toggle a frozen front-left encoder (a dead channel): the following error grows
@@ -37,6 +43,7 @@ import math
 import os
 import select
 import signal
+import socket
 import sys
 import time
 import tty
@@ -187,22 +194,36 @@ class FakeDrive:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('--link', required=True,
-                        help="Path of the symlink to the pty, the plugin's port parameter")
+    where = parser.add_mutually_exclusive_group(required=True)
+    where.add_argument('--link',
+                       help="Path of the symlink to the pty, the plugin's port parameter")
+    where.add_argument('--tcp', type=int, metavar='PORT',
+                       help='Serve the WiFi link on 127.0.0.1:PORT (port:=tcp://127.0.0.1:PORT)')
     parser.add_argument('--pulses-per-rev', type=int, default=1600,
                         help='Boot default, reported in HELLO (the host overrides it)')
     parser.add_argument('--counts-per-rev', type=int, default=4000)
     parser.add_argument('--pid-file', help='Write the process id here, for the signals')
     args = parser.parse_args()
 
-    master, slave = os.openpty()
-    # Raw, so 0x00 and control bytes pass untouched; the slave stays open here, so the master
-    # keeps working while the host closes and reopens the port.
-    tty.setraw(slave)
-    os.set_blocking(master, False)
-    if os.path.lexists(args.link):
-        os.remove(args.link)
-    os.symlink(os.ttyname(slave), args.link)
+    listener = None
+    master = None
+    if args.tcp is not None:
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(('127.0.0.1', args.tcp))
+        listener.listen(1)
+        listener.setblocking(False)
+        where_text = f'tcp://127.0.0.1:{args.tcp}'
+    else:
+        master, slave = os.openpty()
+        # Raw, so 0x00 and control bytes pass untouched; the slave stays open here, so the
+        # master keeps working while the host closes and reopens the port.
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        if os.path.lexists(args.link):
+            os.remove(args.link)
+        os.symlink(os.ttyname(slave), args.link)
+        where_text = f'{args.link} -> {os.ttyname(slave)}'
     if args.pid_file:
         with open(args.pid_file, 'w') as f:
             f.write(str(os.getpid()))
@@ -232,25 +253,70 @@ def main():
     last = start
     next_state = start
     out = bytearray()
+    link = {'fd': master, 'client': None}
 
     def send(frame):
         out.extend(frame)
 
+    def drop_client(why):
+        """TCP mode: the client is gone; motion off at once, as the firmware."""
+        print(f'fake_esp32: client dropped ({why})', flush=True)
+        link['client'].close()
+        link['client'] = None
+        link['fd'] = None
+        drive.enabled = False
+        out.clear()
+
+    def read_link():
+        try:
+            data = os.read(link['fd'], 4096)
+        except BlockingIOError:
+            return b''
+        except OSError:
+            data = None if listener else b''
+        if listener and not data:
+            drop_client('closed by the host')
+            return b''
+        return data
+
+    def write_link():
+        try:
+            written = os.write(link['fd'], bytes(out))
+            del out[:written]
+        except BlockingIOError:
+            pass
+        except OSError:
+            if listener:
+                drop_client('write failed')
+            else:
+                out.clear()
+
     send(dp.encode(dp.HELLO, dp.PROTOCOL_VERSION, FW_MAJOR, FW_MINOR, 4,
                    args.pulses_per_rev, args.counts_per_rev))
-    print(f'fake_esp32: listening on {args.link} -> {os.ttyname(slave)}', flush=True)
+    print(f'fake_esp32: listening on {where_text}', flush=True)
     try:
         while flags['run']:
+            watched = [fd for fd in (link['fd'], listener) if fd is not None]
             try:
-                readable, _, _ = select.select([master], [], [], TICK)
+                readable, _, _ = select.select(watched, [], [], TICK)
             except InterruptedError:
                 readable = []
             now = time.monotonic()
-            if readable:
-                try:
-                    data = os.read(master, 4096)
-                except (BlockingIOError, OSError):
-                    data = b''
+            if listener is not None and listener in readable:
+                conn, peer = listener.accept()
+                if link['client'] is None:
+                    conn.setblocking(False)
+                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    link['client'] = conn
+                    link['fd'] = conn.fileno()
+                    reader = dp.FrameReader()
+                    out.clear()
+                    print(f'fake_esp32: client {peer[0]}:{peer[1]} connected', flush=True)
+                else:
+                    print(f'fake_esp32: refused {peer[0]}:{peer[1]} (busy)', flush=True)
+                    conn.close()
+            if link['fd'] is not None and link['fd'] in readable:
+                data = read_link()
                 if data and not flags['mute']:
                     errors = reader.errors
                     for msg_type, fields in reader.feed(data):
@@ -270,22 +336,21 @@ def main():
                 next_state += STATE_PERIOD
                 if next_state < now:
                     next_state = now + STATE_PERIOD
-                send(drive.state_frame(int((now - start) * 1e6)))
+                if link['fd'] is not None:
+                    send(drive.state_frame(int((now - start) * 1e6)))
             if flags['mute']:
                 out.clear()
-            elif out:
-                try:
-                    written = os.write(master, bytes(out))
-                    del out[:written]
-                except BlockingIOError:
-                    pass
-                except OSError:
-                    out.clear()
+            elif out and link['fd'] is not None:
+                write_link()
                 # A host that stopped reading must not grow the queue without bound.
                 if len(out) > 65536:
                     out.clear()
     finally:
-        if os.path.islink(args.link):
+        if listener is not None:
+            if link['client'] is not None:
+                link['client'].close()
+            listener.close()
+        elif os.path.islink(args.link):
             os.remove(args.link)
         if args.pid_file and os.path.exists(args.pid_file):
             os.remove(args.pid_file)
